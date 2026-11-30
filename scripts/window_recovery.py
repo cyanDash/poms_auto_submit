@@ -11,6 +11,7 @@ import os
 import re
 import sys
 
+import failed_inputs
 import output_definitions
 import recovery
 import sam_client
@@ -178,6 +179,10 @@ def main():
         "--since", metavar="YYYY-MM-DD",
         help="recover every window launched from this Central date on, together, instead of the newest one (manual; docs/adr/0028); creates the union definition even with --dry-run",
     )
+    parser.add_argument(
+        "--failed-inputs-all", action="store_true",
+        help="record the still-failed inputs of every recovery in the State File that is not yet recorded, then exit without recovering (docs/adr/0029)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="log what would be recovered; no SAM or POMS write")
     args = parser.parse_args()
 
@@ -202,6 +207,11 @@ def main():
             session = PomsSession(pc, cfg)
             test_session = PomsSession(pc, {**cfg, "test_launch": True})
             sam = sam_client.get_sam_client(cfg["experiment"])
+            if args.failed_inputs_all:
+                failed_inputs.run(cfg, sam, all_pending=True, dry_run=args.dry_run)
+                return 0
+            # The previous recovery has finished by now: record what it left.
+            failed_inputs.run(cfg, sam, dry_run=args.dry_run)
             window = None
             if args.since:
                 window, error = span_window(cfg, session, sam, split_window._unix(args.since), dry_run=args.dry_run)

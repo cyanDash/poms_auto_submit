@@ -16,3 +16,6 @@ logs/
 configs/*.ini
 !configs/config.ini
 !configs/pytest.ini
+
+# the copied log_analyser test fixtures are real fife_wrap logs
+!log_analyser/tests/fixtures/**

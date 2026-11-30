@@ -1,0 +1,9 @@
+Running: lar -c stage.fcl
+%MSG-s ArtException:  PostBeginJob
+LogicError: Source readFile() did not return a valid FileBlock
+Process 1 in state finished; cannot get next file
+%MSG
+TrigReport Events total = 0 passed = 0 failed = 0
+MemReport  VmPeak = 2100.0 VmHWM = 1900.5
+Art has completed and will exit with status 1.
+COMPLETED with exit status 1
