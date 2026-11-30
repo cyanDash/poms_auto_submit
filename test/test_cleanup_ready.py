@@ -111,21 +111,8 @@ def test_cleanup_ready_false_on_condor_q_error():
     assert _ready(ready_cfg(), [_job_sub(1)], {"1@s": _cp("error")}) is False
 
 
-def _recovery_not_done_lines(caplog):
-    return [r for r in caplog.records if "recovery: not done" in r.getMessage()]
-
-
-def test_max_splits_reached_logs_recovery_not_done_when_unhandled(tmp_path, caplog):
+def test_max_splits_reached_no_longer_logs_recovery_not_done(tmp_path, caplog):
     cfg = make_cfg(do_recovery=True, last_split=5, max_splits=5, state_file=str(tmp_path / "state.json"))
     with caplog.at_level(logging.INFO):
         assert CampaignSnapshot(cfg, []).slices_to_plan() == []
-    assert len(_recovery_not_done_lines(caplog)) == 1
-
-
-def test_max_splits_reached_is_quiet_about_recovery_when_handled_or_off(tmp_path, caplog):
-    handled = make_cfg(do_recovery=True, last_split=5, max_splits=5, state_file=str(tmp_path / "state.json"))
-    state.write(handled, "recovery_handled", True)
-    with caplog.at_level(logging.INFO):
-        CampaignSnapshot(handled, []).slices_to_plan()
-        CampaignSnapshot(make_cfg(do_recovery=False, last_split=5, max_splits=5), []).slices_to_plan()
-    assert _recovery_not_done_lines(caplog) == []
+    assert "recovery: not done" not in caplog.text

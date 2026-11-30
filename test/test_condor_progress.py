@@ -71,7 +71,7 @@ def test_get_progress_error_on_nonzero_returncode(monkeypatch):
 
 def test_get_progress_error_on_timeout(monkeypatch):
     def raise_timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd="condor_q", timeout=30)
+        raise subprocess.TimeoutExpired(cmd="condor_q", timeout=60)
     monkeypatch.setattr(condor_progress.subprocess, "run", raise_timeout)
 
     assert get_progress("sbnd", "1@jobsub04.fnal.gov") == Progress("error")
