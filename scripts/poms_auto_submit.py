@@ -276,6 +276,11 @@ def run(cfg, dry_run):
         infer_output_definitions(cfg, session, dry_run)
         _manage_stragglers(cfg, snapshot, dry_run)
     if not plan:
+        # last_split == max_splits counts as exhausted, same as POMS's
+        # "no more splits"; do_recovery=0 is the opt-out (see ADR-0031).
+        if no_splits_left(cfg) and not dry_run and snapshot.recovery_ready():
+            recovery.evaluate_and_run_recovery(cfg, session)
+            return
         if snapshot.cleanup_ready():
             # A dry run writes the cleanup plan and retires nothing.
             cleanup.run_cleanup(cfg, session, dry_run=dry_run)

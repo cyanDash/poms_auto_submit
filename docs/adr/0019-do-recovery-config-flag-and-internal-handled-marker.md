@@ -55,3 +55,7 @@ script rewrote a key that otherwise reads as an operator setting.
 The consequence above about `do_recovery = 0` with `do_cleanup = 1` no longer holds. Cleanup
 infers the output definitions itself (ADR-0023) and never logs "nothing to clean"; when they
 cannot be inferred the switch stays on (ADR-0022).
+
+## Update (2026-11-30): max_splits reached now evaluates recovery
+
+The "Reaching `max_splits` ... never evaluates recovery" consequence above no longer holds; see ADR-0031.
