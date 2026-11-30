@@ -98,7 +98,7 @@ def test_unmapped_row_when_no_log_names_the_file(cfg, tmp_path):
     failed_inputs.process(cfg, Sam({DS2: [FILE]}), {"submission_id": "200", "recovery_dataset": DS2},
                           get_condor_progress=finished, fetch=lambda j: out)
     cols = open(os.path.join(cfg["cache_dir"], "failed_inputs.tsv")).read().splitlines()[1].split("\t")
-    assert cols[3:] == ["?", failed_inputs.UNMAPPED_REASON, ""]
+    assert cols[3:] == ["?", failed_inputs.UNMAPPED_REASON + "; failed workers with no input file: 5.0 (exit 1)", ""]
     assert not os.path.exists(os.path.join(cfg["cache_dir"], "failed_joblogs"))
     assert state.read(cfg, "failed_inputs")["200"]["unmapped"] == 1
 

@@ -51,6 +51,11 @@ def _worker_key(worker):
 
 def read_causes(out_dir):
     """worker -> cause column of failed_workers.sh's failed.tsv."""
+    return {w: cause for w, (_, cause) in read_table(out_dir).items()}
+
+
+def read_table(out_dir):
+    """worker -> (exit, cause) from failed_workers.sh's failed.tsv."""
     causes = {}
     try:
         with open(os.path.join(out_dir, "failed.tsv")) as f:
@@ -58,7 +63,7 @@ def read_causes(out_dir):
             for line in f:
                 cols = line.rstrip("\n").split("\t")
                 if len(cols) >= 5:
-                    causes[cols[0]] = cols[4]
+                    causes[cols[0]] = (cols[2], cols[4])
     except FileNotFoundError:
         pass
     return causes
@@ -84,7 +89,13 @@ def build_rows(files, submission_id, dag, out_dir):
     """One row per still-failed file: the last worker whose log names it, or
     '?' with an unmapped reason."""
     by_input = workers_by_input(out_dir)
-    causes = read_causes(out_dir)
+    table = read_table(out_dir)
+    causes = {w: cause for w, (_, cause) in table.items()}
+    named = {w for workers in by_input.values() for w in workers}
+    # A worker that failed without ever getting a file (its log has an empty
+    # PARENT_FILE_SAM): a candidate for each unmapped file.
+    idle = [f"{w} (exit {code})" for w, (code, _) in table.items() if w not in named and code not in ("0", "-")]
+    unmapped = UNMAPPED_REASON + (f"; failed workers with no input file: {', '.join(sorted(idle))}" if idle else "")
     rows = []
     for name in files:
         workers = by_input.get(name)
@@ -95,7 +106,7 @@ def build_rows(files, submission_id, dag, out_dir):
                          "worker": worker, "reason": reason, "log_path": ""})
         else:
             rows.append({"input_file": name, "recovery_submission": submission_id, "dag": dag,
-                         "worker": "?", "reason": UNMAPPED_REASON, "log_path": ""})
+                         "worker": "?", "reason": unmapped, "log_path": ""})
     return rows
 
 
