@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
-CONDOR_Q_TIMEOUT_SECONDS = 30
+CONDOR_Q_TIMEOUT_SECONDS = 60
 
 # jobsub_lite's condor_q wrapper adds the -G/--group flag get_progress()
 # depends on; the plain HTCondor condor_q on $PATH doesn't understand it. Not

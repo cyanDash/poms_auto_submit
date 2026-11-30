@@ -53,8 +53,6 @@ class CampaignSnapshot:
                 "decision: skip (max_splits reached: last_split=%d max_splits=%d)",
                 cfg["last_split"], cfg["max_splits"],
             )
-            if cfg["do_recovery"] and not recovery.is_handled(cfg):
-                logging.info("recovery: not done (max_splits reached before the splits were exhausted)")
             return []
 
         remaining_splits = cfg["max_splits"] - cfg["last_split"]

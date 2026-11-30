@@ -352,3 +352,27 @@ def test_run_infers_once_when_poms_runs_out_and_recovery_is_not_ready(monkeypatc
     )
 
     assert events == ["infer(False)"]
+
+
+def test_run_evaluates_recovery_when_last_split_reaches_max_splits(monkeypatch, tmp_path):
+    _, events = run_inference_case(
+        monkeypatch, tmp_path, recovery_ready=True, max_splits=5, last_split=5, do_recovery=True,
+    )
+
+    assert events == ["infer(False)", "recovery"]
+
+
+def test_run_skips_recovery_at_max_splits_when_not_ready(monkeypatch, tmp_path):
+    _, events = run_inference_case(
+        monkeypatch, tmp_path, recovery_ready=False, max_splits=5, last_split=5, do_recovery=True,
+    )
+
+    assert "recovery" not in events
+
+
+def test_run_dry_run_does_not_evaluate_recovery_at_max_splits(monkeypatch, tmp_path):
+    _, events = run_inference_case(
+        monkeypatch, tmp_path, dry_run=True, recovery_ready=True, max_splits=5, last_split=5, do_recovery=True,
+    )
+
+    assert "recovery" not in events
