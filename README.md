@@ -179,15 +179,13 @@ The script refuses to launch otherwise and logs which entries differ. While the
 stage is set up this way, a hand-made Test Launch also writes real outputs.
 `--dry-run` shows what it would recover.
 
-Each run first records what the previous recovery still failed (ADR-0029): one
-row per input in `logs/<campaign>/failed_inputs.tsv` (input, recovery
-Submission, DAG, worker, reason, kept log), the worker's `.out`/`.err` in
-`logs/<campaign>/failed_joblogs/<input>.{out,err}`, and counts in the State
-File's `failed_inputs`. It fetches the whole DAG's logs with
-`log_analyser/failed_workers.sh --checkall` into `/tmp/failed_workers/<dag>`.
-Once, by hand, to catch up on every recovery already in the State File:
+Each recovery run also builds the failed input list of the previous recovery:
+the inputs it still failed to process. The table is
+`logs/<campaign>/failed_inputs.tsv`, and each input's worker logs are in
+`logs/<campaign>/failed_joblogs/<input>.{out,err}`. To list every recovery
+already in the State File, run once by hand:
 `./scripts/window_recovery.py -c configs/<ini> --failed-inputs-all`
-(launches nothing; slow, one full log fetch per DAG).
+(launches nothing, slow).
 
 Design decisions are in `docs/adr/`; domain terms are in `CONTEXT.md`.
 
