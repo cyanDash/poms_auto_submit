@@ -20,7 +20,7 @@ by then; a still-running one is skipped and retried.
    default `/tmp/failed_workers/<dag>` with no prompt (recoveries are small).
    A worker's input is the `export PARENT_FILE_SAM=<file>` line of its `.out`
    (empty for a worker SAM refused). The reason is `failed.tsv`'s cause column.
-3. One TSV row per file: `input_file, recovery_submission, dag, worker,
+3. One TSV row per file: `input_file, recovery_submission, dag (`<cluster>@<schedd>`), worker (`<cluster.proc>@<schedd>`),
    reason, log_path`. A file no log names gets worker `?`. The mapped worker's
    `.out`/`.err` are copied to `failed_joblogs/<input file>.{out,err}`, never
    overwriting.

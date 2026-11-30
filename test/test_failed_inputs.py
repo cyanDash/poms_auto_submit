@@ -86,11 +86,11 @@ def test_mapped_row_keeps_logs_and_records_state(cfg, tmp_path):
     lines = open(os.path.join(cfg["cache_dir"], "failed_inputs.tsv")).read().splitlines()
     assert lines[0].split("\t") == failed_inputs.HEADER
     cols = lines[1].split("\t")
-    assert cols[:5] == [FILE, "200", "72931589", "7.0", "exit 88 memory"]
+    assert cols[:5] == [FILE, "200", DAG, "7.0@jobsub03.fnal.gov", "exit 88 memory"]
     kept = os.path.join(cfg["cache_dir"], "failed_joblogs", FILE)
     assert cols[5] == kept + ".out"
     assert open(kept + ".err").read() == "err of 7.0"
-    assert state.read(cfg, "failed_inputs")["200"] == {"dag": "72931589", "failed": 1, "unmapped": 0}
+    assert state.read(cfg, "failed_inputs")["200"] == {"dag": DAG, "failed": 1, "unmapped": 0}
 
 
 def test_unmapped_row_when_no_log_names_the_file(cfg, tmp_path):
@@ -98,15 +98,15 @@ def test_unmapped_row_when_no_log_names_the_file(cfg, tmp_path):
     failed_inputs.process(cfg, Sam({DS2: [FILE]}), {"submission_id": "200", "recovery_dataset": DS2},
                           get_condor_progress=finished, fetch=lambda j: out)
     cols = open(os.path.join(cfg["cache_dir"], "failed_inputs.tsv")).read().splitlines()[1].split("\t")
-    assert cols[3:] == ["?", failed_inputs.UNMAPPED_REASON + "; failed workers with no input file: 5.0 (exit 1)", ""]
+    assert cols[3:] == ["?", failed_inputs.UNMAPPED_REASON + "; failed workers with no input file: 5.0@jobsub03.fnal.gov (exit 1)", ""]
     assert not os.path.exists(os.path.join(cfg["cache_dir"], "failed_joblogs"))
     assert state.read(cfg, "failed_inputs")["200"]["unmapped"] == 1
 
 
 def test_retried_worker_takes_the_last_one(cfg, tmp_path):
     out = make_out(tmp_path, {"7.0": (FILE, "first"), "9.0": (FILE, "second")})
-    rows = failed_inputs.build_rows([FILE], "200", "7", out)
-    assert rows[0]["worker"] == "9.0" and rows[0]["reason"] == "second"
+    rows = failed_inputs.build_rows([FILE], "200", DAG, out)
+    assert rows[0]["worker"] == "9.0@jobsub03.fnal.gov" and rows[0]["reason"] == "second"
 
 
 def test_still_running_is_retried_later(cfg):

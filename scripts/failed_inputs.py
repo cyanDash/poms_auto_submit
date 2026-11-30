@@ -88,13 +88,15 @@ def workers_by_input(out_dir):
 def build_rows(files, submission_id, dag, out_dir):
     """One row per still-failed file: the last worker whose log names it, or
     '?' with an unmapped reason."""
+    schedd = dag.partition("@")[2]
+    at = f"@{schedd}" if schedd else ""
     by_input = workers_by_input(out_dir)
     table = read_table(out_dir)
     causes = {w: cause for w, (_, cause) in table.items()}
     named = {w for workers in by_input.values() for w in workers}
     # A worker that failed without ever getting a file (its log has an empty
     # PARENT_FILE_SAM): a candidate for each unmapped file.
-    idle = [f"{w} (exit {code})" for w, (code, _) in table.items() if w not in named and code not in ("0", "-")]
+    idle = [f"{w}{at} (exit {code})" for w, (code, _) in table.items() if w not in named and code not in ("0", "-")]
     unmapped = UNMAPPED_REASON + (f"; failed workers with no input file: {', '.join(sorted(idle))}" if idle else "")
     rows = []
     for name in files:
@@ -103,7 +105,7 @@ def build_rows(files, submission_id, dag, out_dir):
             worker = workers[-1]
             reason = " ".join((causes.get(worker) or "no cause recorded").split())
             rows.append({"input_file": name, "recovery_submission": submission_id, "dag": dag,
-                         "worker": worker, "reason": reason, "log_path": ""})
+                         "worker": worker + at, "reason": reason, "log_path": ""})
         else:
             rows.append({"input_file": name, "recovery_submission": submission_id, "dag": dag,
                          "worker": "?", "reason": unmapped, "log_path": ""})
@@ -117,7 +119,7 @@ def keep_logs(rows, out_dir, dest_dir):
         if row["worker"] == "?":
             continue
         for ext in ("out", "err"):
-            src = os.path.join(out_dir, "logs", f"{row['worker']}.{ext}")
+            src = os.path.join(out_dir, "logs", f"{row['worker'].partition('@')[0]}.{ext}")
             dest = os.path.join(dest_dir, f"{row['input_file']}.{ext}")
             if not os.path.isfile(src):
                 continue
@@ -186,7 +188,7 @@ def process(cfg, sam, entry, get_condor_progress=None, fetch=fetch_logs):
         logging.info("failed inputs: recovery %s (%s) still running", submission_id, jobsub_job_id)
         return None
     files = sorted(sam.listFiles(defname=entry["recovery_dataset"]))
-    dag = dag_id(jobsub_job_id)
+    dag = jobsub_job_id
     rows = []
     if files:
         out_dir = fetch(jobsub_job_id)
