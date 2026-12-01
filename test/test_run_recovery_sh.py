@@ -3,7 +3,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "run_recovery.sh"
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "recovery" / "run_recovery.sh"
 
 # Every samweb subcommand is logged; discovery ones (file-lineage,
 # get-metadata) are not answered.

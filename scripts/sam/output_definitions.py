@@ -25,7 +25,7 @@ LINEAGE_MAX_PROBED_INPUTS = 200
 LINEAGE_MAX_DEPTH = 6
 VERIFY_SAMPLE_FILES = 5
 
-# scripts/run_recovery.sh names the Recovery Dataset
+# scripts/recovery/run_recovery.sh names the Recovery Dataset
 # <input>_<campaign_name>_recovery_campaign.
 RECOVERY_DATASET_SUFFIX = "_{campaign_name}_recovery_campaign"
 

@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 
+import _paths  # noqa: F401  (puts the scripts/ folders on sys.path)
 import alert
 import cleanup
 import output_definitions

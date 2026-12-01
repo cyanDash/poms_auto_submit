@@ -11,7 +11,7 @@ Public: clean_definitions() is the entry point (plan or resume, retire,
 verify); plan_cleanup() and verify_plan() are its two read-only halves;
 main() is the command line. Everything else is private.
 
-By hand: python scripts/duplicate_cleanup.py --dataset A [--dataset B ...] [--dry-run]
+By hand: python scripts/cleanup/duplicate_cleanup.py --dataset A [--dataset B ...] [--dry-run]
 """
 
 import argparse
@@ -24,8 +24,11 @@ import sys
 import time
 from collections import defaultdict
 
-import sam_client
-import state
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # scripts/, for _paths
+import _paths  # noqa: E402,F401  (puts the scripts/ folders on sys.path)
+
+import sam_client  # noqa: E402
+import state  # noqa: E402
 
 # SAM refuses more than 1000 files per call ("Too many files requested (max
 # 1000)"). A pause between calls is off: 100,000 files in 1000-file calls with

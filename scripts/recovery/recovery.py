@@ -1,4 +1,4 @@
-"""recovery: the seam to scripts/run_recovery.sh; see docs/adr/0010, 0011.
+"""recovery: the seam to scripts/recovery/run_recovery.sh; see docs/adr/0010, 0011.
 evaluate_and_run_recovery() is the module's one interface, same convention
 as plan_next_slices(); all eligibility/readiness checking lives in
 campaign_snapshot.py's CampaignSnapshot.recovery_ready(), which reads is_handled().

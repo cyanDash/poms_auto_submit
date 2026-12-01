@@ -255,7 +255,7 @@ def test_every_failure_mode_the_scripts_log_is_in_the_registry():
     import glob, re
 
     used = set()
-    for path in glob.glob("scripts/*.py"):
+    for path in glob.glob("scripts/**/*.py", recursive=True):
         used |= set(re.findall(r'"failure": "([a-z_]+)"', open(path).read()))
     assert used and used <= set(alert.MODES)
 

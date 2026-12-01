@@ -18,6 +18,8 @@ for a campaign POMS no longer lists its stages for.
 import argparse
 import sys
 
+import _paths  # noqa: F401  (puts the scripts/ folders on sys.path)
+
 import output_definitions
 import sam_client
 from duplicate_cleanup import TIER_ORDER
