@@ -109,23 +109,38 @@ def _manage_stragglers(cfg, snapshot, dry_run):
         )
 
 
-def infer_output_definitions(cfg, session, dry_run):
-    """Infers the Output Definitions once, when no splits are left, for
-    recovery and cleanup to read; see docs/adr/0023. Does nothing unless
-    do_recovery or do_cleanup is on or they are already recorded. A failure
-    is logged and retried next run."""
+def infer_output_definitions(cfg, session, dry_run, early=False):
+    """Infers the Output Definitions once, for recovery and cleanup to read;
+    see docs/adr/0023. Does nothing unless do_recovery or do_cleanup is on or
+    they are already recorded. A failure is logged and retried next run. An
+    `early` try (a real Submission is past half way, splits are left) is
+    silent unless it records them: the outputs may not be there yet, and the
+    try once no splits are left reports a failure."""
     if not (cfg["do_recovery"] or cfg["do_cleanup"]):
         return
     if output_definitions.recorded_output_definitions(cfg):
         return
+    if early and dry_run:
+        return
+    if early:
+        logging.disable(logging.CRITICAL)
     try:
         sam = sam_client.get_sam_client(cfg["experiment"])
         output_definitions.get_output_definitions(cfg, session, sam, dry_run=dry_run)
     except Exception as e:
         # Any SAM, POMS or import failure: nothing was learned.
-        logging.exception(
-            "output definitions: could not infer them -- will retry next run",
-            extra={"failure": output_definitions.failure_mode(e)},
+        if not early:
+            logging.exception(
+                "output definitions: could not infer them -- will retry next run",
+                extra={"failure": output_definitions.failure_mode(e)},
+            )
+    finally:
+        if early:
+            logging.disable(logging.NOTSET)
+    if early and output_definitions.recorded_output_definitions(cfg):
+        logging.info(
+            "output definitions: recorded early, %d definition(s)",
+            len(output_definitions.recorded_output_definitions(cfg)),
         )
 
 
@@ -186,6 +201,9 @@ def run(cfg, dry_run):
     if no_splits_left(cfg):
         infer_output_definitions(cfg, session, dry_run)
         _manage_stragglers(cfg, snapshot, dry_run)
+    elif snapshot.output_expected():
+        infer_output_definitions(cfg, session, dry_run, early=True)
+    cleanup.prefetch(cfg, dry_run=dry_run)
     if not plan:
         # last_split == max_splits counts as exhausted, same as POMS's
         # "no more splits"; do_recovery=0 is the opt-out (see ADR-0024).

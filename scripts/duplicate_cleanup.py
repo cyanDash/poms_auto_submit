@@ -117,7 +117,12 @@ def _metadata_row(md):
     }
 
 
-def _read_batch(sam, batch):
+def _detail_only(level, message, *args, exc_info=False):
+    """Logs to the cleanup log only; for work done on every hourly run."""
+    _DETAIL.log(level, message, *args, exc_info=exc_info)
+
+
+def _read_batch(sam, batch, log=_summary):
     """The metadata rows of `batch`, asking again after a wait when SAM drops
     the connection. Any other error, or the last drop, is raised."""
     for wait in METADATA_RETRY_WAITS + (None,):
@@ -126,28 +131,26 @@ def _read_batch(sam, batch):
         except Exception as e:
             if wait is None or not sam_client.is_connection_error(e):
                 raise
-            _summary(
-                logging.WARNING, "cleanup: SAM dropped the connection (%s) -- retry in %d s",
-                e, wait,
-            )
+            log(logging.WARNING, "cleanup: SAM dropped the connection (%s) -- retry in %d s", e, wait)
             time.sleep(wait)
 
 
-def _fetch_metadata(sam, names, known, checkpoint=None):
+def _fetch_metadata(sam, names, known, checkpoint=None, log=_summary):
     """Adds {name: {process_id, parents, tag}} to `known` for every name
     SAM has and `known` lacks. SAM leaves out a retired file. `checkpoint()`
-    is called every CACHE_SAVE_EVERY_FILES files read."""
+    is called every CACHE_SAVE_EVERY_FILES files read; `log` takes the
+    progress and retry lines."""
     batches = list(_batches(set(names) - set(known), METADATA_BATCH_SIZE))
     total = sum(len(batch) for batch in batches)
     done = 0
     unsaved = 0
     for number, batch in enumerate(batches, start=1):
-        for md in _read_batch(sam, batch):
+        for md in _read_batch(sam, batch, log):
             known[md["file_name"]] = _metadata_row(md)
         done += len(batch)
         unsaved += len(batch)
         if number % PROGRESS_EVERY_BATCHES == 0:
-            _summary(logging.INFO, "cleanup: read metadata of %d of %d file(s)", done, total)
+            log(logging.INFO, "cleanup: read metadata of %d of %d file(s)", done, total)
         if checkpoint and unsaved >= CACHE_SAVE_EVERY_FILES:
             checkpoint()
             unsaved = 0
@@ -444,6 +447,30 @@ def plan_cleanup(definitions, sam, cache_path=None):
         _save_metadata_cache(cache_path, known, listed_names)
 
 
+def prefetch_metadata(cfg, definitions, sam):
+    """Reads into the metadata cache the files of `definitions` it lacks, so a
+    later plan finds it filled. Only reads SAM; logs to the cleanup log only,
+    since it runs every hour. Returns the number of files read."""
+    cache_path = _metadata_cache_path(cfg)
+    with _cleanup_log(cfg, False):
+        listed = set()
+        for d in definitions:
+            listed.update(sam.listFiles(defname=d["name"]))
+        known = _load_metadata_cache(cache_path, listed)
+        new = len(listed - set(known))
+        if not new:
+            return 0
+        _detail_only(logging.INFO, "cleanup: prefetch: %d new file(s) of %d listed", new, len(listed))
+        try:
+            _fetch_metadata(
+                sam, listed, known, log=_detail_only,
+                checkpoint=lambda: _save_metadata_cache(cache_path, known, listed),
+            )
+        finally:
+            _save_metadata_cache(cache_path, known, listed)
+        return new
+
+
 def _plan_path(cfg):
     """<cache_dir>/cleanup_plan_<ini name>.json, next to the State File."""
     state_name = os.path.splitext(os.path.basename(cfg["state_file"]))[0]
@@ -627,7 +654,8 @@ def verify_plan(plan, sam, definitions=None):
     Returns {input: [what is wrong]}, empty when all is well."""
     names = list(definitions) if definitions is not None else [d["name"] for d in plan["definitions"]]
     live = {name: set(sam.listFiles(defname=name)) for name in names}
-    kept_files = [f for i in plan["inputs"].values() for files in i["kept"].values() for f in files]
+    # Only the named definitions' kept files are checked below, so only theirs are read.
+    kept_files = [f for i in plan["inputs"].values() for name in names for f in i["kept"].get(name, [])]
     known = {}
     _fetch_metadata(sam, kept_files, known)
     live_parents = _live_names(sam, [p for f in kept_files if f in known for p in known[f]["parents"]])

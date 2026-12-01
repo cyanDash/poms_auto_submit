@@ -11,8 +11,30 @@ import logging
 import duplicate_cleanup
 import output_definitions
 import sam_client
+import state
 
 RETRY_NOTE = "switch stays on, will retry next run"
+
+
+def prefetch(cfg, sam=None, dry_run=False):
+    """Keeps the cleanup's metadata cache current: reads the metadata of the
+    files the recorded Output Definitions gained since the last run, so the
+    plan finds it filled. Does nothing without do_cleanup, recorded
+    definitions, or once a plan exists, and never on a dry run. Logs nothing
+    unless it fails, and then it mails (a SAM error) and the next run tries again."""
+    if dry_run or not cfg["do_cleanup"] or (state.read(cfg, "cleanup") or {}).get("plan_path"):
+        return
+    definitions = output_definitions.recorded_output_definitions(cfg)
+    if not definitions:
+        return
+    sam = sam_client.get_sam_client(cfg["experiment"], sam)
+    try:
+        duplicate_cleanup.prefetch_metadata(cfg, definitions, sam)
+    except Exception as e:
+        logging.error(
+            "cleanup: metadata prefetch failed (%s) -- will retry next run", e, exc_info=True,
+            extra={"failure": output_definitions.failure_mode(e), "detail": f"metadata prefetch: {e}"[:120]},
+        )
 
 
 def run_cleanup(cfg, session, sam=None, dry_run=False):

@@ -1727,3 +1727,85 @@ def test_the_defaults_stay_within_the_1000_files_per_call_sam_allows_and_do_not_
     assert duplicate_cleanup.METADATA_BATCH_SIZE <= 1000
     assert duplicate_cleanup.METADATA_PAUSE_SECONDS == 0
     assert duplicate_cleanup.PROGRESS_EVERY_BATCHES * duplicate_cleanup.METADATA_BATCH_SIZE == 10000
+
+
+# --- verification reads only the definition it verifies ---
+
+def test_verifying_one_definition_reads_only_that_definitions_kept_files():
+    sam = duplicated_campaign()
+    plan = plan_cleanup([RECO1, LARCV], sam)
+    for entry in plan["definitions"]:
+        sam.retired.update(row["file"] for row in entry["retire"])
+    asked = []
+    real = sam.getMultipleMetadata
+    sam.getMultipleMetadata = lambda names: asked.extend(names) or real(names)
+
+    assert verify_plan(plan, sam, [RECO1["name"]]) == {}
+
+    kept_reco1 = {f for i in plan["inputs"].values() for f in i["kept"].get(RECO1["name"], [])}
+    assert kept_reco1 and set(asked) == kept_reco1
+
+
+# --- prefetching the metadata cache ---
+
+def make_prefetch_cfg(tmp_path):
+    return {"cache_dir": str(tmp_path), "campaign_stage_name": "my_stage"}
+
+
+def test_prefetch_fills_the_cache_and_a_later_plan_reads_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    cfg = make_prefetch_cfg(tmp_path)
+    sam = duplicated_campaign()
+
+    assert duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], sam) == 8
+
+    assert caplog.records == []  # the main log is left alone
+    with open(duplicate_cleanup._metadata_cache_path(cfg)) as f:
+        assert len(json.load(f)["rows"]) == 8
+    later = duplicated_campaign()
+    plan_cleanup([RECO1, LARCV], later, cache_path=duplicate_cleanup._metadata_cache_path(cfg))
+    assert later.batch_sizes == []
+
+
+def test_prefetch_reads_only_the_files_that_are_new(tmp_path):
+    cfg = make_prefetch_cfg(tmp_path)
+    duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], duplicated_campaign())
+    sam = duplicated_campaign()
+    sam.add("x_reco1_sbnd", "reco1_102.root", "gen_1.root", 102)
+
+    assert duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], sam) == 1
+    assert sam.batch_sizes == [1]
+    assert duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], sam) == 0
+
+
+def test_prefetch_writes_its_lines_to_the_cleanup_log(tmp_path):
+    cfg = make_prefetch_cfg(tmp_path)
+
+    duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], duplicated_campaign())
+
+    assert "prefetch: 8 new file(s) of 8 listed" in (tmp_path / "my_stage_cleanup.log").read_text()
+
+
+def test_a_dropped_connection_while_prefetching_is_retried_without_a_main_log_line(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    cfg = make_prefetch_cfg(tmp_path)
+    sam = duplicated_campaign()
+    drop_connection_on(sam, {1})
+
+    duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], sam)
+
+    assert caplog.records == []
+    assert "retry in" in (tmp_path / "my_stage_cleanup.log").read_text()
+
+
+def test_a_failed_prefetch_keeps_what_it_read(monkeypatch, tmp_path):
+    monkeypatch.setattr(duplicate_cleanup, "METADATA_BATCH_SIZE", 3)
+    cfg = make_prefetch_cfg(tmp_path)
+    sam = duplicated_campaign()
+    drop_connection_on(sam, {2, 3, 4})
+
+    with pytest.raises(SamSslError):
+        duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], sam)
+
+    with open(duplicate_cleanup._metadata_cache_path(cfg)) as f:
+        assert len(json.load(f)["rows"]) == 3

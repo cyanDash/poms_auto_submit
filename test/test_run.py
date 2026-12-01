@@ -1,3 +1,4 @@
+import logging
 import pytest
 import sys
 import types
@@ -28,8 +29,12 @@ class RecordingSessionNoMoreSplits(RecordingSession):
 
 
 class FakeSnapshot:
-    def __init__(self, plan, cleanup, recovery):
+    def __init__(self, plan, cleanup, recovery, output_expected=False):
         self._plan, self._cleanup, self._recovery = plan, cleanup, recovery
+        self._output_expected = output_expected
+
+    def output_expected(self):
+        return self._output_expected
 
     def slices_to_plan(self):
         return list(self._plan)
@@ -44,10 +49,10 @@ class FakeSnapshot:
         return self._recovery
 
 
-def patch_snapshot(monkeypatch, plan=(), cleanup=False, recovery=False):
+def patch_snapshot(monkeypatch, plan=(), cleanup=False, recovery=False, output_expected=False):
     monkeypatch.setattr(
         psc.CampaignSnapshot, "take",
-        classmethod(lambda cls, cfg, session, get_condor_progress=None: FakeSnapshot(plan, cleanup, recovery)),
+        classmethod(lambda cls, cfg, session, get_condor_progress=None: FakeSnapshot(plan, cleanup, recovery, output_expected)),
     )
 
 
@@ -545,3 +550,86 @@ def test_poms_running_out_of_splits_is_not_mailed_once_recovery_is_handled(monke
     run_plan(monkeypatch, tmp_path, RecordingSessionNoMoreSplits(), [True], last_split=1, do_recovery=True)
 
     assert alert_events(caplog) == []
+
+
+# --- inferring early and prefetching the cleanup metadata ---
+
+def run_with_early_gate(monkeypatch, tmp_path, output_expected, last_split=1, dry_run=False):
+    """Runs with an empty plan; returns (the infer calls, the prefetch calls)."""
+    config_path = make_config_file(tmp_path)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: SESSION)
+    patch_snapshot(monkeypatch, plan=[], output_expected=output_expected)
+    monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
+    infers, prefetches = [], []
+    monkeypatch.setattr(psc, "infer_output_definitions", lambda cfg, session, dry_run, early=False: infers.append(early))
+    monkeypatch.setattr(psc.cleanup, "prefetch", lambda cfg, sam=None, dry_run=False: prefetches.append(dry_run))
+    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
+                   max_splits=5, last_split=last_split)
+    psc.run(cfg, dry_run=dry_run)
+    return infers, prefetches
+
+
+def test_run_infers_early_once_a_real_submission_is_past_half_way(monkeypatch, tmp_path):
+    infers, _ = run_with_early_gate(monkeypatch, tmp_path, output_expected=True)
+
+    assert infers == [True]
+
+
+def test_run_does_not_infer_early_before_that(monkeypatch, tmp_path):
+    infers, _ = run_with_early_gate(monkeypatch, tmp_path, output_expected=False)
+
+    assert infers == []
+
+
+def test_run_infers_the_usual_way_when_no_splits_are_left(monkeypatch, tmp_path):
+    infers, _ = run_with_early_gate(monkeypatch, tmp_path, output_expected=True, last_split=5)
+
+    assert infers == [False]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_run_prefetches_the_cleanup_metadata_every_run(monkeypatch, tmp_path, dry_run):
+    _, prefetches = run_with_early_gate(monkeypatch, tmp_path, output_expected=False, dry_run=dry_run)
+
+    assert prefetches == [dry_run]
+
+
+def test_an_early_inference_that_fails_is_silent(monkeypatch, tmp_path, caplog):
+    def fail(cfg, session, sam, dry_run=False):
+        logging.info("step: looking for outputs")
+        raise psc.output_definitions.OutputDefinitionsError("no output definition found")
+
+    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", fail)
+    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
+    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
+    caplog.set_level(logging.INFO)
+
+    psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=False, early=True)
+
+    assert caplog.records == []
+    assert logging.root.manager.disable == 0
+
+
+def test_an_early_inference_that_succeeds_logs_one_line(monkeypatch, tmp_path, caplog):
+    recorded = []
+
+    def infer(cfg, session, sam, dry_run=False):
+        logging.info("step: looking for outputs")
+        recorded.append({"name": "x_reco1_sbnd", "depth": 1})
+
+    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", infer)
+    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
+    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: list(recorded))
+    caplog.set_level(logging.INFO)
+
+    psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=False, early=True)
+
+    assert [r.getMessage() for r in caplog.records] == ["output definitions: recorded early, 1 definition(s)"]
+
+
+def test_an_early_inference_does_nothing_on_a_dry_run(monkeypatch):
+    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
+    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", lambda *a, **k: pytest.fail("inferred"))
+
+    psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=True, early=True)

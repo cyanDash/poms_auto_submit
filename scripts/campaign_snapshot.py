@@ -21,6 +21,12 @@ STUCK_NO_DATA_RUNS_WARN = 5
 CLEANUP_PCT_COMPLETE_THRESHOLD = 98
 
 
+# A real Submission this far along has written outputs, so the Output
+# Definitions can be inferred before the stage runs out of splits.
+OUTPUT_EXPECTED_PCT = 50
+TEST_SUBGROUP = "test"
+
+
 def no_splits_left(cfg):
     return cfg["max_splits"] - cfg["last_split"] <= 0
 
@@ -66,6 +72,19 @@ class CampaignSnapshot:
             ["pro" if use_pro else "standard" for use_pro in subgroup_plan],
         )
         return subgroup_plan
+
+    def output_expected(self, pct=OUTPUT_EXPECTED_PCT):
+        """Whether a Submission that is not a test one is at least `pct` percent
+        done (or finished), judged by condor_q; False after a condor_q error."""
+        entries, error = self._observe()
+        if error:
+            return False
+        return any(
+            s.get("subgroup") != TEST_SUBGROUP and (
+                progress.outcome == "finished" or (progress.outcome == "live" and progress.pct >= pct)
+            )
+            for s, progress in entries
+        )
 
     def any_still_running(self, threshold=float("inf")):
         """Whether any Submission is still running, judged by condor_q on
