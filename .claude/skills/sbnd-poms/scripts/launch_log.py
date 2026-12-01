@@ -16,6 +16,7 @@ from pathlib import Path
 # Repo root is four levels up: <root>/.claude/skills/sbnd-poms/scripts/.
 POMS_AUTO_SUBMIT_SCRIPTS = str(Path(__file__).resolve().parents[4] / "scripts")
 sys.path.insert(0, POMS_AUTO_SUBMIT_SCRIPTS)
+import _paths  # noqa: E402,F401  (every scripts/ folder on sys.path)
 
 from poms_client_bootstrap import setup_poms_client_path  # noqa: E402
 

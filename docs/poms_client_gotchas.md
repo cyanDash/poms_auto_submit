@@ -1,7 +1,7 @@
 # poms_client gotchas
 
 Facts about the vendored/CVMFS `poms_client` library (and the POMS server
-behind it) that `scripts/poms_session.py` exists to hide from the rest of the
+behind it) that `scripts/poms/poms_session.py` exists to hide from the rest of the
 codebase. Read this before touching `poms_session.py` — several lines there
 look like they could be simplified but exist to route around one of these.
 
@@ -55,7 +55,7 @@ actually returns. Confirmed live against production POMS:
   taken on *every* error response, not just tracebacks, and mangles the real
   error body down to almost nothing before raising `RuntimeError`. To see
   what the server actually said, bypass `make_poms_call()` — see
-  `raw_poms_call()` in `scripts/poms_raw_client.py`, which replicates its
+  `raw_poms_call()` in `scripts/poms/poms_raw_client.py`, which replicates its
   auth/POST logic without the buggy formatting. Both `PomsSession.submit_next_slice()`
   (production) and `test/debug_raw_call.py` (manual debugging) call it — see
   "Distinguishing a genuine campaign end from a real failure" below.
@@ -171,7 +171,7 @@ Because of `make_poms_call()`'s mangling bug above, this text is unreachable
 through the normal call path — by the time `make_poms_call()` raises, the
 body has already been sliced down to nothing. `submit_next_slice()` therefore
 no longer calls `pc.make_poms_call()` at all: it calls `raw_poms_call(pc,
-"launch_jobs", ...)` (`scripts/poms_raw_client.py`, mirroring
+"launch_jobs", ...)` (`scripts/poms/poms_raw_client.py`, mirroring
 `make_poms_call()`'s auth+POST plumbing verbatim, minus the buggy formatting)
 so it can check the real body for `NO_MORE_SPLITS_MARKER`. A match returns
 `None` (treated by `poms_auto_submit.py`'s `run()` as graceful campaign
@@ -273,7 +273,7 @@ out of either `param_overrides` variant.
 `details["submission"]["command_executed"]` is partly URL-quoted (the
 `--prescript-unquote`/`--postscript-unquote` arguments: `export%20MT_SAMPLE%3D...`).
 `PomsSession.get_launch_command()` returns it unquoted. It holds everything
-`scripts/output_definitions.py` needs to name a stage's outputs: the
+`scripts/sam/output_definitions.py` needs to name a stage's outputs: the
 postscript path (`-f dropbox:///.../metadata_postscripts*.sh`; a
 `metadata_prescripts.sh` is passed the same way), the `export MT_*=` values
 and `--mdappversion`. Untrimmed capture: `docs/raw/submission_details_3144257.json`.
@@ -287,7 +287,7 @@ live 2026-11-15), so a lookup by campaign and stage name cannot reach it.
 `command_executed` and `campaign_stage_snapshot_obj["dataset"]` of
 `submission_details(id)["submission"]` (`docs/raw/submission_details_3179008.json`).
 
-## samweb_client shapes (scripts/output_definitions.py)
+## samweb_client shapes (scripts/sam/output_definitions.py)
 
 - `listFiles(defname=<name>)` — a generator of file names.
 - `getFileLineage("children", <file>)` — a list of `{file_name, file_id}`
@@ -325,7 +325,7 @@ What follows for this repo:
   before it retires them (docs/adr/0022).
 - `test/helpers.py`'s `FakeSam` behaves this way.
 
-## samweb CLI output shapes (scripts/run_recovery.sh)
+## samweb CLI output shapes (scripts/recovery/run_recovery.sh)
 
 Confirmed live 2026-09-02 against
 `aurora_SBND2026A_gen2_BNBLight_DevSample_prodgenie_corsika_proton_rockbox0p1_sbnd_CV_v10_14_02_03_reco1_sbnd`
@@ -389,7 +389,7 @@ against it correctly came back empty):
 samweb list-definition-files <big_dataset> | head -10 > files.txt
 samweb create-definition <small_dataset> "file_name $(paste -sd, files.txt)"
 ```
-This does **not** affect `scripts/run_recovery.sh`'s own recovery dataset:
+This does **not** affect `scripts/recovery/run_recovery.sh`'s own recovery dataset:
 its dimension (`not isparentof: (...)`) is a real membership predicate over
 the *original* input dataset, not a nested `defname:` wrapped in `with
 limit/offset`, so it isn't subject to this composition trap.

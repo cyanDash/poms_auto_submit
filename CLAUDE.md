@@ -8,7 +8,7 @@ as needed:
   campaign-wide concurrency cap, defaulting new slices to the `pro`
   subgroup, running as `sbndpro` with managed tokens instead of `kinit`).
 - **docs/poms_client_gotchas.md** — read this *before* touching
-  `scripts/poms_session.py`. It explains real `poms_client` response shapes
+  `scripts/poms/poms_session.py`. It explains real `poms_client` response shapes
   and upstream bugs that several lines in that file exist to route around;
   without it, those lines look like they could be simplified but can't.
 

@@ -636,3 +636,23 @@ def test_an_early_inference_does_nothing_on_a_dry_run(monkeypatch):
     monkeypatch.setattr(psc.output_definitions, "get_output_definitions", lambda *a, **k: pytest.fail("inferred"))
 
     psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=True, early=True)
+
+
+# --- entry points start from any directory ---
+
+@pytest.mark.parametrize("script", [
+    "scripts/poms_auto_submit.py", "scripts/show_output_definitions.py", "scripts/cleanup/duplicate_cleanup.py",
+])
+def test_an_entry_point_starts_from_another_directory(tmp_path, script):
+    import os
+    import subprocess
+
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+    result = subprocess.run(
+        [sys.executable, os.path.join(repo, script), "--help"], cwd=tmp_path, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60,
+    )
+
+    assert result.returncode == 0, result.stdout

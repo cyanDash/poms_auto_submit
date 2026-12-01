@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# Automates TODO.md item 1 (steps 1-6). Called by scripts/recovery.py; see
+# Automates TODO.md item 1 (steps 1-6). Called by scripts/recovery/recovery.py; see
 # docs/adr/0010, 0011.
 #
 # Usage: run_recovery.sh <input_dataset> <campaign_name> <prestage_log> <output_defname>...
 #
-# The output definitions are inferred by scripts/output_definitions.py and
+# The output definitions are inferred by scripts/sam/output_definitions.py and
 # passed in; this script does not discover them.
 #
 # stdout: ratio (or N/A), threshold, then dataset name or NO_RECOVERY_NEEDED

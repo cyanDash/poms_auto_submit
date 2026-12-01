@@ -2,7 +2,7 @@
 """Set a POMS campaign stage's Input Dataset and reset its split counter
 (cs_last_split) to 0, so the next launch starts from the first slice of that
 dataset. Same POMS call as PomsSession.set_recovery_input_dataset() in
-poms_auto_submit/scripts/poms_session.py.
+poms_auto_submit/scripts/poms/poms_session.py.
 
 Use before relaunching a recovery slice by hand. Delete any stale
 <dataset>_slice0_files<N> SAM definition first, or the launch can reuse its
@@ -18,6 +18,7 @@ from pathlib import Path
 # Repo root is four levels up: <root>/.claude/skills/sbnd-poms/scripts/.
 POMS_AUTO_SUBMIT_SCRIPTS = str(Path(__file__).resolve().parents[4] / "scripts")
 sys.path.insert(0, POMS_AUTO_SUBMIT_SCRIPTS)
+import _paths  # noqa: E402,F401  (every scripts/ folder on sys.path)
 
 from poms_client_bootstrap import setup_poms_client_path  # noqa: E402
 from poms_raw_client import raw_poms_call  # noqa: E402
