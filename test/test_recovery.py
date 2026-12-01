@@ -552,8 +552,12 @@ def _recover_memory(tmp_path, monkeypatch, overrides):
     return session
 
 
-@pytest.mark.parametrize("before, after", [("3GB", "5GB"), ("2GB", "3GB"), ("4GB", "6GB"), ("1GB", "2GB"), ("2000MB", "3000MB"), ("2501MB", "3752MB"), ("2gb", "3GB")])
-def test_the_recovery_slice_gets_one_and_a_half_times_the_memory_rounded_up(tmp_path, monkeypatch, before, after):
+@pytest.mark.parametrize("before, after", [
+    ("3GB", "5GB"), ("2GB", "3GB"), ("4GB", "6GB"), ("1GB", "2GB"), ("2.5GB", "4GB"), ("2gb", "3GB"),
+    # MB are converted to GB (1024 MB) first, then raised and rounded up in GB.
+    ("2501MB", "4GB"), ("2000MB", "3GB"), ("1024MB", "2GB"), ("512MB", "1GB"), ("4096mb", "6GB"),
+])
+def test_the_recovery_slice_gets_one_and_a_half_times_the_memory_in_whole_gb_rounded_up(tmp_path, monkeypatch, before, after):
     session = _recover_memory(tmp_path, monkeypatch, [["-Osubmit.cpu=", "1"], ["-Osubmit.memory=", before]])
 
     updates = [c[1] for c in session.calls if c[0] == "update_stage_params"]
@@ -567,7 +571,7 @@ def test_the_memory_is_raised_after_the_dataset_switch_and_before_the_launch(tmp
     assert kinds.index("set_recovery_input_dataset") < kinds.index("update_stage_params") < kinds.index("submit_next_slice")
 
 
-@pytest.mark.parametrize("overrides", [[], [["-Osubmit.cpu=", "1"]], [["-Osubmit.memory=", "plenty"]], [["-Osubmit.memory=", ""]], [["-Osubmit.memory=", "0GB"]]])
+@pytest.mark.parametrize("overrides", [[], [["-Osubmit.cpu=", "1"]], [["-Osubmit.memory=", "plenty"]], [["-Osubmit.memory=", ""]], [["-Osubmit.memory=", "0GB"]], [["-Osubmit.memory=", "0MB"]]])
 def test_the_memory_is_left_alone_when_the_stage_has_none_it_cannot_be_read_or_it_would_not_change(tmp_path, monkeypatch, overrides):
     session = _recover_memory(tmp_path, monkeypatch, overrides)
 
