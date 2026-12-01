@@ -889,3 +889,14 @@ def test_the_container_script_works_in_the_logs_directory_and_runs_the_script_be
     assert 'work="$(dirname "$log")"' in text
     assert "--pwd ${work}" in text and "cd ${work};" in text
     assert "bash ${scripts}/migrate_definition.sh" in text
+
+
+def test_the_log_names_each_definition_and_host_without_paths_or_loads(tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    cfg = make_migration_cfg(tmp_path)
+
+    advance(cfg, FakeSsh())
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("migration:")]
+    assert lines == [f"migration: {d}: started on {h}" for d, h in zip(DEFS, HOSTS[:3])]

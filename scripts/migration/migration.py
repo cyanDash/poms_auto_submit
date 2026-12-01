@@ -259,10 +259,6 @@ def _least_loaded(ssh, hosts, count=BEST_MACHINES):
         else:
             loads[host] = load
     ranked = sorted(loads, key=lambda host: (loads[host], host))
-    if ranked:
-        logging.info(
-            "migration: machines by 15-minute load: %s", ", ".join(f"{h} {loads[h]:.2f}" for h in ranked),
-        )
     return ranked[:count]
 
 
@@ -304,7 +300,7 @@ def _launch_all(cfg, records, pending, ssh, ticket, sleep, local_host):
             command = " ".join(shlex.quote(w) for w in ["screen", "-dmS", session, "bash", JOB_SCRIPT, definition, log])
             rc, out = ssh(host, command)
         if rc == 0:
-            logging.info("migration: %s: started on %s, log %s", definition, host, log)
+            logging.info("migration: %s: started on %s", definition, host)
             records[definition] = record
             pending.pop(0)
             failures = 0

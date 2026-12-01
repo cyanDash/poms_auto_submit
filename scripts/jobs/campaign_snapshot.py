@@ -140,10 +140,7 @@ class CampaignSnapshot:
             logging.info("recovery: disabled (do_recovery=0 in config)")
             return False
         if recovery.is_handled(cfg):
-            logging.info(
-                "recovery: already handled (set recovery_handled to false in %s to re-evaluate)",
-                cfg.get("state_file"),
-            )
+            logging.info("recovery: already handled")
             return False
         if not self._submissions:
             logging.info("recovery: no submission history yet -- waiting")

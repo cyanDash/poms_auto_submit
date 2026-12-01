@@ -40,7 +40,7 @@ def make_cleanup_cfg(tmp_path, recorded=DEFINITIONS):
 
 
 def plan_path(cfg):
-    return os.path.join(cfg["cache_dir"], "cleanup_plan_my_stage.json")
+    return os.path.join(cfg["cache_dir"], "cleanup", "cleanup_plan_my_stage.json")
 
 
 def assert_switch_still_on(cfg):
@@ -83,7 +83,7 @@ def test_file_with_children_outside_the_plan_does_not_keep_the_switch_on(tmp_pat
 
     assert "reco1_101.root" not in sam.retired
     assert state.read(cfg, "switch") is False
-    assert "1 file(s) left in place, has children outside the plan" in caplog.text
+    assert "1 file(s) left in place, they have children outside the plan" in caplog.text
 
 
 def test_cleanup_removes_no_location_and_touches_nothing_on_disk(tmp_path, monkeypatch):
@@ -185,8 +185,8 @@ def test_dry_run_writes_the_plan_and_retires_nothing(tmp_path, caplog):
     assert sam.retire_calls == []
     assert_switch_still_on(cfg)
     assert state.read(cfg, "cleanup") is None
-    assert f"dry-run: plan written to {plan_path(cfg)}" in caplog.text
-    assert f"cleanup: full paths of the files to retire are listed in {tmp_path}/x_larcvreco1_sbnd_retired_files.txt" in caplog.text
+    assert "dry-run: plan written -- nothing retired, switch left on" in caplog.text
+    assert str(tmp_path) not in caplog.text
 
 
 def test_a_verified_cleanup_raises_the_everything_done_alert_before_the_switch_goes_off(tmp_path, caplog):
@@ -252,7 +252,7 @@ class ListingForbidden(FakeSam):
 
 
 def cache_rows(cfg):
-    with open(os.path.join(cfg["cache_dir"], f"{cfg['campaign_stage_name']}_cleanup_metadata_cache.json")) as f:
+    with open(os.path.join(cfg["cache_dir"], "cleanup", f"{cfg['campaign_stage_name']}_cleanup_metadata_cache.json")) as f:
         return json.load(f)["rows"]
 
 

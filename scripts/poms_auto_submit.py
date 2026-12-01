@@ -40,7 +40,7 @@ def load_config(path):
     campaign_name = parser.get("poms", "campaign_name")
     # One directory per campaign under logs/, holding everything campaign-related
     # (log, lock, state_<ini name>.json) except the config itself.
-    campaign_dir = os.path.join(os.path.dirname(path), "..", "logs", campaign_name)
+    campaign_dir = os.path.abspath(os.path.join(os.path.dirname(path), "..", "logs", campaign_name))
     os.makedirs(campaign_dir, exist_ok=True)
 
     cfg = {
@@ -147,6 +147,20 @@ def infer_output_definitions(cfg, session, dry_run, early=False):
         )
 
 
+CLEANUP_POINTER = "The retired file paths and cleanup logs are listed in $LOGS/cleanup/"
+MIGRATION_POINTER = "The migration logs can be found in $LOGS/migration/"
+
+
+def log_pointers(cfg):
+    """At the end of a run that did cleanup (or migration), says where its
+    logs are, so the long paths stay out of the lines above."""
+    pointers = cfg.get("log_pointers")
+    if pointers:
+        logging.info("LOGS=%s/", cfg["cache_dir"])
+        for line in pointers:
+            logging.info("%s", line)
+
+
 SUBMITTED, EXHAUSTED, LAUNCH_FAILED = "submitted", "exhausted", "launch_failed"
 
 
@@ -216,8 +230,10 @@ def run(cfg, dry_run):
         if snapshot.cleanup_ready():
             # A dry run writes the cleanup plan and retires nothing.
             cleanup.run_cleanup(cfg, session, dry_run=dry_run)
+            cfg.setdefault("log_pointers", []).append(CLEANUP_POINTER)
         if snapshot.migration_ready():
             migration.advance(cfg, dry_run=dry_run)
+            cfg.setdefault("log_pointers", []).append(MIGRATION_POINTER)
         return
 
     if dry_run:
@@ -316,6 +332,7 @@ def main():
 
         return cfg["alert"].finish()
     finally:
+        log_pointers(cfg)
         logging.info("===== poms_auto_submit run end =====")
 
 

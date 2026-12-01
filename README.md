@@ -150,11 +150,11 @@ What it does, in one run, under the same lock:
    other job are marked for retirement. If a deeper tier was written by
    other jobs (chained stages), one whole chain is kept and the other chains
    are marked. The plan is written to
-   `logs/<campaign_name>/cleanup_plan_<ini name>.json`.
+   `logs/<campaign_name>/cleanup/cleanup_plan_<ini name>.json`.
 3. **Retire.** The marked files are retired in SAM, one definition at a
    time, deepest tier first. Before a definition's first file is retired,
    the full paths of its marked files are written to
-   `logs/<campaign_name>/<definition>_retired_files.txt`.
+   `logs/<campaign_name>/cleanup/<definition>_retired_files.txt`.
 4. **Verify.** Each input must have only its kept files live, with live
    parents.
 5. **Switch off.** Only when verification passes, `"switch": false` is
@@ -192,7 +192,7 @@ Things to know:
   Look for `cleanup:` lines at `ERROR` level in the log; a failed
   verification names the inputs that are wrong.
 - **The per-file detail is in its own log**,
-  `logs/<campaign_name>/<campaign_stage_name>_cleanup.log` (appended to; a
+  `logs/<campaign_name>/cleanup/<campaign_stage_name>_cleanup.log` (appended to; a
   dry run's lines are marked `[dry run]`). The campaign log only gets the
   summary: started, totals per definition, the result, and that path.
 - **Review first.** Run with `--dry-run` when cleanup is due. It writes the

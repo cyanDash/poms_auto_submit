@@ -48,8 +48,10 @@ class FakeSnapshot:
     def recovery_ready(self):
         return self._recovery
 
+    migration = False
+
     def migration_ready(self):
-        return False
+        return self.migration
 
 
 def patch_snapshot(monkeypatch, plan=(), cleanup=False, recovery=False, output_expected=False):
@@ -667,3 +669,69 @@ def test_migration_alone_is_enough_to_infer_the_output_definitions(monkeypatch):
     psc.infer_output_definitions(make_cfg(do_migration=True), object(), dry_run=False)
 
     assert called == [1]
+
+# --- log lines and the pointers at the end of a run ---
+
+def test_the_log_pointers_name_the_logs_directory_once_then_each_active_step(caplog):
+    caplog.set_level(logging.INFO)
+    cfg = make_cfg(cache_dir="/x/logs/camp", log_pointers=[psc.CLEANUP_POINTER, "The migration logs can be found in $LOGS/migration/"])
+
+    psc.log_pointers(cfg)
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "LOGS=/x/logs/camp/",
+        "The retired file paths and cleanup logs are listed in $LOGS/cleanup/",
+        "The migration logs can be found in $LOGS/migration/",
+    ]
+
+
+def test_there_are_no_pointers_when_no_step_ran(caplog):
+    caplog.set_level(logging.INFO)
+
+    psc.log_pointers(make_cfg(cache_dir="/x/logs/camp"))
+
+    assert caplog.records == []
+
+
+def test_a_run_that_does_cleanup_points_at_the_cleanup_logs(monkeypatch, tmp_path):
+    cfg, _ = run_with_cleanup_gate(monkeypatch, tmp_path, ready=True, dry_run=False)
+
+    assert cfg["log_pointers"] == [psc.CLEANUP_POINTER]
+
+
+def test_a_run_that_does_no_cleanup_has_no_pointers(monkeypatch, tmp_path):
+    cfg, _ = run_with_cleanup_gate(monkeypatch, tmp_path, ready=False, dry_run=False)
+
+    assert "log_pointers" not in cfg
+
+
+def test_the_log_directory_is_absolute_even_for_a_relative_config_path(monkeypatch, tmp_path):
+    (tmp_path / "configs").mkdir()
+    ini = tmp_path / "configs" / "c.ini"
+    ini.write_text("[poms]\nexperiment = sbnd\ncampaign_name = camp\ncampaign_stage_name = s\n[decision]\npct_complete_threshold = 70\nmax_splits = 5\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(psc, "setup_poms_client_path", lambda: None)
+
+    cfg = psc.load_config("configs/c.ini")
+
+    assert cfg["cache_dir"] == str(tmp_path / "logs" / "camp")
+
+
+def test_a_run_that_does_migration_points_at_the_migration_logs(monkeypatch, tmp_path):
+    config_path = make_config_file(tmp_path)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: SESSION)
+    patch_snapshot(monkeypatch, plan=[])
+    monkeypatch.setattr(psc.CampaignSnapshot, "take", classmethod(
+        lambda cls, cfg, session, get_condor_progress=None: type("S", (FakeSnapshot,), {"migration": True})([], False, False)))
+    monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
+    monkeypatch.setattr(psc, "infer_output_definitions", lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr(psc.migration, "advance", lambda cfg, dry_run=False: calls.append(dry_run))
+    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
+                   max_splits=5, last_split=5)
+
+    psc.run(cfg, dry_run=False)
+
+    assert calls == [False]
+    assert cfg["log_pointers"] == [psc.MIGRATION_POINTER]
