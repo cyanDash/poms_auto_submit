@@ -235,6 +235,7 @@ crontab -e
 And paste the following script:
 ```cron
 SHELL=/bin/bash
+# MAILTO applies to every line below it; leave it out of a crontab others share.
 MAILTO=you@example.org
 0 * * * * cd /path/to/poms_auto_submit && git checkout -q main && { source setup.sh && ./scripts/poms_auto_submit.py -c /path/to/config/file; } &>> /path/to/cron.out
 ```
@@ -242,7 +243,7 @@ Make appropriate changes for the file paths. You now have a crontab installed th
 
 Keep `&>> /path/to/cron.out`. The script logs to `logs/<campaign_name>/poms_auto_submit.log` and mails an alert when a run fails (see `[email]` in `configs/config.ini` and docs/adr/0025), but both only start once the config is read. A bad ini, a missing Python module or a traceback at start-up reaches only stderr, so `cron.out` is where to look when a run did nothing. Redirect `source setup.sh` as well: it prints a few lines on every run, and cron mails any output that is not redirected.
 
-`MAILTO` does not send the script's output or log. Cron mails only what a job prints outside the redirect, so with this line you hear only when `cd` or `git checkout` fail, or the redirect cannot open `cron.out`. Set up the crontab only after a manual run with `--dry-run` works, since a bad ini is a setup error the alert mail cannot report.
+`MAILTO` does not send the script's output or log, and it is not what delivers the alert mail (that is `[email] to` in the ini). It is crontab-wide: in a crontab shared with other people, leave it out so their jobs' mail does not go to you. Cron mails only what a job prints outside the redirect, so with this line you hear only when `cd` or `git checkout` fail, or the redirect cannot open `cron.out`. Set up the crontab only after a manual run with `--dry-run` works, since a bad ini is a setup error the alert mail cannot report.
 
 ## Branches for special campaigns
 
