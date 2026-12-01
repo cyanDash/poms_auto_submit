@@ -120,10 +120,11 @@ after the first submission.
 Then open `crontab -e` and paste:
 
 ```cron
-0 4 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit && git checkout -q new-split-window && source ./setup.sh && ./scripts/poms_auto_submit.py -c configs/<ini>
-0 18 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit && git checkout -q new-split-window && source ./setup.sh && ./scripts/window_recovery.py -c configs/<ini>
-0 10 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/campaign_progress_plotter && git checkout -q auto-run3-data && source ./setup.sh && python scripts/window_output_plotter.py daily
-10 10 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/campaign_progress_plotter && git checkout -q auto-run3-data && source ./setup.sh && python scripts/window_output_plotter.py weekly
+MAILTO=<your address>
+0 4 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit && git checkout -q new-split-window && { source ./setup.sh && ./scripts/poms_auto_submit.py -c configs/<ini>; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
+0 18 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit && git checkout -q new-split-window && { source ./setup.sh && ./scripts/window_recovery.py -c configs/<ini>; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
+0 10 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/campaign_progress_plotter && git checkout -q auto-run3-data && { source ./setup.sh && python scripts/window_output_plotter.py daily; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
+10 10 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/campaign_progress_plotter && git checkout -q auto-run3-data && { source ./setup.sh && python scripts/window_output_plotter.py weekly; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
 ```
 
 - Use `source ./setup.sh`, not `source setup.sh`. Cron runs lines with
@@ -137,7 +138,16 @@ Then open `crontab -e` and paste:
 - Run the plots before any job that reads the plots directory (the data
   keepup cron).
 - The 18:00 recovery shares the submission's lock, so the two never run at once.
-- Check `logs/<campaign_name>/poms_auto_submit.log` daily for errors.
+- Keep `>> .../cron.out 2>&1` on every line, with `source ./setup.sh` inside
+  the braces. The script's own log and the alert mail start only once the ini
+  is read, so a bad ini, a missing module or a start-up traceback reaches only
+  stderr, and `cron.out` is where to find it. `setup.sh` prints a few lines on
+  every run, and cron mails any output that is not redirected.
+- `MAILTO` does not send the script's output or log. Cron mails only what a
+  line prints outside the redirect, so you hear only when `cd` or `git checkout`
+  fail, or `cron.out` cannot be opened. (`>> file 2>&1` is the `/bin/sh` form
+  of bash's `&>>`.)
+- Check `logs/<campaign_name>/poms_auto_submit.log` and `cron.out` daily for errors.
 - Remove both entries when the campaign is done. Production access ends at the
   end of 2026.
 
