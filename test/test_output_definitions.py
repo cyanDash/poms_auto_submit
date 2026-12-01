@@ -785,3 +785,12 @@ def test_a_name_the_scan_saw_is_verified_on_its_files_without_asking_sam_for_a_s
     get_output_definitions(make_state_cfg(tmp_path), FakeSession(whole_dataset_command()), sam)
 
     assert not [c for c in sam.calls if c[0] == "listFiles" and c[1] != INPUT_DATASET]
+
+
+def test_failure_mode_names_what_went_wrong():
+    import output_definitions
+    SamError = type("Error", (Exception,), {"__module__": "samweb_client.exceptions"})
+
+    assert output_definitions.failure_mode(output_definitions.OutputDefinitionsError("x")) == "output_definitions"
+    assert output_definitions.failure_mode(SamError("down")) == "sam_error"
+    assert output_definitions.failure_mode(KeyError("x")) == "crash"

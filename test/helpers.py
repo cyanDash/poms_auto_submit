@@ -195,3 +195,8 @@ def use_fake_smtp(monkeypatch, fail=False):
     FakeSMTP.sent, FakeSMTP.fail = [], fail
     monkeypatch.setattr(alert.smtplib, "SMTP", FakeSMTP)
     return FakeSMTP.sent
+
+
+def failure_modes(caplog):
+    """The failure modes (log records carrying `extra={"failure": ...}`) in `caplog`."""
+    return [r.failure for r in caplog.records if hasattr(r, "failure")]

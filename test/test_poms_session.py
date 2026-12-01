@@ -881,7 +881,7 @@ def test_the_jobsub_id_wait_is_300_seconds():
     assert poms_session.JOBSUB_ID_MAX_WAIT_SECONDS == 300
 
 
-def test_giving_up_on_the_jobsub_id_logs_an_alert_event(monkeypatch, caplog):
+def test_giving_up_on_the_jobsub_id_logs_an_unconfirmed_launch(monkeypatch, caplog):
     clock = iter(range(0, 100000, 400))
     monkeypatch.setattr(poms_session.time, "monotonic", lambda: next(clock))
     fake_raw_poms_call(monkeypatch, (REAL_LAUNCH_JOBS_URL, 303))
@@ -892,8 +892,8 @@ def test_giving_up_on_the_jobsub_id_logs_an_alert_event(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         session.submit_next_slice()
 
-    events = [(r.alert, r.submission_id) for r in caplog.records if hasattr(r, "alert")]
-    assert events == [("no jobsub_job_id after 300s", "555")]
+    events = [(r.failure, r.detail, r.submission_id) for r in caplog.records if hasattr(r, "failure")]
+    assert events == [("unconfirmed_launch", "no jobsub_job_id after 300s", "555")]
 
 
 def test_resolving_the_stage_id_logs_it_for_the_alert_link(caplog):

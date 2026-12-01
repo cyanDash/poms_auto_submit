@@ -172,6 +172,40 @@ def recover_window(cfg, session, test_session, sam, dry_run=False, window=None):
     return "recovery_submitted"
 
 
+# recover_window()'s outcomes that are failures, and the alert mode of each.
+OUTCOME_FAILURES = {
+    "no_window": "recovery_failed",
+    "output_definitions_failed": "output_definitions",
+    "unsafe_test_overrides": "recovery_failed",
+    "recovery_failed": "recovery_failed",
+}
+
+
+def _recover(cfg, args):
+    """One window_recovery run once the lock is held; notes its failures on cfg["alert"]."""
+    setup_poms_client_path()
+    import poms_client as pc
+
+    session = PomsSession(pc, cfg)
+    test_session = PomsSession(pc, {**cfg, "test_launch": True})
+    sam = sam_client.get_sam_client(cfg["experiment"])
+    if args.failed_inputs_all:
+        failed_inputs.run(cfg, sam, all_pending=True, dry_run=args.dry_run)
+        return
+    # The previous recovery has finished by now: record what it left.
+    failed_inputs.run(cfg, sam, dry_run=args.dry_run)
+    window = None
+    if args.since:
+        window, error = span_window(cfg, session, sam, split_window._unix(args.since), dry_run=args.dry_run)
+        if error:
+            logging.error("window recovery --since %s: %s", args.since, error)
+            cfg["alert"].note("recovery_failed", detail=f"--since {args.since}: {error}")
+            return
+    outcome = recover_window(cfg, session, test_session, sam, dry_run=args.dry_run, window=window)
+    if outcome in OUTCOME_FAILURES:
+        cfg["alert"].note(OUTCOME_FAILURES[outcome], detail=f"window recovery {outcome}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", "-c", required=True, help="path to the campaign ini")
@@ -203,35 +237,13 @@ def main():
             return 0
         try:
             with cfg["alert"].guard("window recovery run"):
-                setup_poms_client_path()
-                import poms_client as pc
-
-                session = PomsSession(pc, cfg)
-                test_session = PomsSession(pc, {**cfg, "test_launch": True})
-                sam = sam_client.get_sam_client(cfg["experiment"])
-                if args.failed_inputs_all:
-                    failed_inputs.run(cfg, sam, all_pending=True, dry_run=args.dry_run)
-                    return 0
-                # The previous recovery has finished by now: record what it left.
-                failed_inputs.run(cfg, sam, dry_run=args.dry_run)
-                window = None
-                if args.since:
-                    window, error = span_window(cfg, session, sam, split_window._unix(args.since), dry_run=args.dry_run)
-                    if error:
-                        logging.error("window recovery --since %s: %s", args.since, error)
-                        cfg["alert"].report(f"window recovery --since {args.since}: {error}")
-                        return 1
-                outcome = recover_window(cfg, session, test_session, sam, dry_run=args.dry_run, window=window)
-                if outcome in ("no_window", "output_definitions_failed", "unsafe_test_overrides", "recovery_failed"):
-                    cfg["alert"].report(f"window recovery {outcome}")
-                    return 1
-                return 0
+                _recover(cfg, args)
         except Exception:
             logging.exception("window recovery run failed")
-            return 1
         finally:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
             lock_fh.close()
+        return cfg["alert"].finish()
     finally:
         logging.info("===== window_recovery run end =====")
 

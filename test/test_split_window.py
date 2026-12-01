@@ -8,6 +8,7 @@ import split_window
 import state
 from helpers import make_cfg
 from poms_auto_submit import submit_plan
+from helpers import failure_modes
 from poms_session import EmptyDataset, LaunchFailed
 
 SPLIT = {
@@ -146,6 +147,7 @@ def test_submit_plan_stops_without_counting_a_launch_failed_submission(monkeypat
     assert [c for c in session.calls if c[0] == "submit"] == [("submit",)]
     assert cfg["last_split"] == 1 and persisted == []
     assert any(r.levelname == "ERROR" and "LaunchFailed" in r.getMessage() for r in caplog.records)
+    assert failure_modes(caplog) == ["launch_failed"]
 
 
 def test_submit_plan_counts_an_empty_window_and_moves_on(monkeypatch, caplog):
@@ -359,10 +361,11 @@ def test_combined_launch_without_files_is_counted_and_not_launched(tmp_path):
     assert session.calls == [] and cfg["last_split"] == 4
 
 
-def test_failed_combined_launch_restores_the_stage_and_is_not_counted(tmp_path):
+def test_failed_combined_launch_restores_the_stage_and_is_not_counted(tmp_path, caplog):
     cfg, session = combine_cfg(tmp_path), CombineSession(result=LaunchFailed("x"))
 
     assert submit_plan(cfg, session, [False], sam=MakingSam(), dataset="ds", now=NOW) is True
+    assert failure_modes(caplog) == ["launch_failed"]
 
     assert cfg["last_split"] == 1 and state.read(cfg, "window_launches") is None
     assert session.calls[-2:] == [("dataset", "ds"), ("set_split_type", split_window.build_split_type(SPLIT, 4))]

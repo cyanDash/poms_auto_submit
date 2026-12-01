@@ -379,7 +379,10 @@ class PomsSession:
                 logging.warning(
                     "submission %s has no jobsub_job_id after %ds -- counting it as launched",
                     submission_id, JOBSUB_ID_MAX_WAIT_SECONDS,
-                    extra={"alert": f"no jobsub_job_id after {JOBSUB_ID_MAX_WAIT_SECONDS}s", "submission_id": submission_id},
+                    extra={
+                        "failure": "unconfirmed_launch", "submission_id": submission_id,
+                        "detail": f"no jobsub_job_id after {JOBSUB_ID_MAX_WAIT_SECONDS}s",
+                    },
                 )
                 return submission_id
             time.sleep(JOBSUB_ID_POLL_SECONDS)

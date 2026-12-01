@@ -278,30 +278,44 @@ def run_main(tmp_path, monkeypatch, outcome, *args):
             root.removeHandler(handler)
 
 
-@pytest.mark.parametrize("outcome", ["no_window", "output_definitions_failed", "unsafe_test_overrides", "recovery_failed"])
-def test_a_failed_window_recovery_mails_its_outcome(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize("outcome, code, title", [
+    ("no_window", 11, "recovery failed"),
+    ("output_definitions_failed", 10, "output definitions cannot be inferred"),
+    ("unsafe_test_overrides", 11, "recovery failed"),
+    ("recovery_failed", 11, "recovery failed"),
+])
+def test_a_failed_window_recovery_exits_with_its_code_and_mails_its_outcome(tmp_path, monkeypatch, outcome, code, title):
     sent = use_fake_smtp(monkeypatch)
 
-    assert run_main(tmp_path, monkeypatch, outcome) == 1
-    assert [m["Subject"] for _, _, m in sent] == [f"[poms_auto_submit] test_campaign: window recovery {outcome}"]
+    assert run_main(tmp_path, monkeypatch, outcome) == code
+    assert [m["Subject"] for _, _, m in sent] == [f"[poms_auto_submit] test_campaign: {title}: window recovery {outcome}"]
 
 
-def test_a_submitted_window_recovery_mails_nothing(tmp_path, monkeypatch):
+def test_a_submitted_window_recovery_exits_0_and_mails_nothing(tmp_path, monkeypatch):
     sent = use_fake_smtp(monkeypatch)
 
     assert run_main(tmp_path, monkeypatch, "recovery_submitted") == 0
     assert sent == []
 
 
-def test_a_crashed_window_recovery_mails_the_exception(tmp_path, monkeypatch):
+def test_a_crashed_window_recovery_exits_1_and_mails_the_exception(tmp_path, monkeypatch):
     sent = use_fake_smtp(monkeypatch)
 
     assert run_main(tmp_path, monkeypatch, RuntimeError("boom")) == 1
     assert [m["Subject"] for _, _, m in sent] == ["[poms_auto_submit] test_campaign: window recovery run failed: RuntimeError: boom"]
 
 
-def test_a_failed_dry_run_window_recovery_mails_nothing(tmp_path, monkeypatch):
+def test_a_failed_dry_run_window_recovery_mails_nothing_but_keeps_the_exit_code(tmp_path, monkeypatch):
     sent = use_fake_smtp(monkeypatch)
 
-    assert run_main(tmp_path, monkeypatch, "recovery_failed", "--dry-run") == 1
+    assert run_main(tmp_path, monkeypatch, "recovery_failed", "--dry-run") == 11
     assert sent == []
+
+
+def test_a_window_recovery_failure_repeating_mails_only_the_first_run(tmp_path, monkeypatch):
+    sent = use_fake_smtp(monkeypatch)
+
+    for _ in range(3):
+        assert run_main(tmp_path, monkeypatch, "recovery_failed") == 11
+
+    assert len(sent) == 1

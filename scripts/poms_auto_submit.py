@@ -114,7 +114,9 @@ def _manage_stragglers(cfg, snapshot, dry_run):
     try:
         stragglers.manage(cfg, snapshot, dry_run=dry_run)
     except OSError:
-        logging.exception("straggler check failed -- continuing with cleanup and recovery")
+        logging.exception(
+            "straggler check failed -- continuing with cleanup and recovery", extra={"failure": "straggler_failed"},
+        )
 
 
 def infer_output_definitions(cfg, session, dry_run):
@@ -129,9 +131,12 @@ def infer_output_definitions(cfg, session, dry_run):
     try:
         sam = sam_client.get_sam_client(cfg["experiment"])
         output_definitions.get_output_definitions(cfg, session, sam, dry_run=dry_run)
-    except Exception:
+    except Exception as e:
         # Any SAM, POMS or import failure: nothing was learned.
-        logging.exception("output definitions: could not infer them -- will retry next run")
+        logging.exception(
+            "output definitions: could not infer them -- will retry next run",
+            extra={"failure": output_definitions.failure_mode(e)},
+        )
 
 
 def _skip_empty_windows(cfg, sam, dataset, now):
@@ -188,7 +193,9 @@ def _launch_combined(cfg, session, sam, dataset, now):
     except EmptyDataset:
         submission_id = "empty"
     except LaunchFailed as e:
-        logging.error("%s -- not counted; stopping further slice submissions this run", e)
+        logging.error(
+            "%s -- not counted; stopping further slice submissions this run", e, extra={"failure": "launch_failed"},
+        )
         return "failed"
     finally:
         # The next daily launch must take the real Input Dataset and window.
@@ -243,7 +250,9 @@ def submit_plan(cfg, session, plan, sam=None, dataset=None, now=None):
             continue
         except LaunchFailed as e:
             # Not counted as a slice: the next run retries this window.
-            logging.error("%s -- not counted; stopping further slice submissions this run", e)
+            logging.error(
+                "%s -- not counted; stopping further slice submissions this run", e, extra={"failure": "launch_failed"},
+            )
             return True
         if submission_id is None:
             logging.info(
@@ -267,7 +276,7 @@ def run(cfg, dry_run):
         snapshot = CampaignSnapshot.take(cfg, session)
     except RuntimeError:
         # Non-2xx HTTP (e.g. expired token); skip this cycle, retry next hour.
-        logging.exception("could not fetch POMS progress -- skipping this run")
+        logging.exception("could not fetch POMS progress -- skipping this run", extra={"failure": "poms_unavailable"})
         return
     plan = snapshot.slices_to_plan()
     if not dry_run:
@@ -335,7 +344,7 @@ def run_test_launch(cfg, dry_run):
         if PomsSession(pc, cfg).submit_next_slice() is None:
             logging.info("test launch: POMS reports no more splits in this campaign stage")
     except LaunchFailed as e:
-        logging.error("test launch: %s", e)
+        logging.error("test launch: %s", e, extra={"failure": "launch_failed"})
 
 
 def main():
@@ -370,8 +379,7 @@ def main():
                     run_test_launch(cfg, args.dry_run)
             except Exception:
                 logging.exception("test launch failed")
-                return 1
-            return 0
+            return cfg["alert"].finish()
 
         if not cfg["switch"]:
             logging.info("switch is off in %s, skipping this run", cfg["state_file"])
@@ -387,12 +395,11 @@ def main():
                 run(cfg, args.dry_run)
         except Exception:
             logging.exception("poms_auto_submit run failed")
-            return 1
         finally:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
             lock_fh.close()
 
-        return 0
+        return cfg["alert"].finish()
     finally:
         logging.info("===== poms_auto_submit run end =====")
 
