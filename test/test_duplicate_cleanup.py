@@ -1221,6 +1221,8 @@ def test_per_file_lines_go_to_the_cleanup_log_and_not_the_main_log(tmp_path, cap
     main = [r.getMessage() for r in caplog.records]
     assert main == [
         f"cleanup: started for 2 definition(s) -- detailed log in {tmp_path}/my_stage_cleanup.log",
+        "cleanup: x_larcvreco1_sbnd: 4 file(s) listed",
+        "cleanup: x_reco1_sbnd: 4 file(s) listed",
         f"cleanup: plan written to {tmp_path}/cleanup_plan_my_stage.json",
         "cleanup: x_larcvreco1_sbnd: 4 file(s), 2 kept, 1 retired, 1 left in place",
         "cleanup: x_reco1_sbnd: 4 file(s), 2 kept, 2 retired, 0 left in place",
@@ -1455,3 +1457,27 @@ def test_a_failed_verification_stops_before_the_next_tier_and_resume_continues(t
     assert result["ok"] is True
     assert sam.retire_calls[1:] == ["p_caf_sbnd_200.root", "p_reco1_sbnd_200.root"]
     assert state.read(cfg, "cleanup")["done"] == ["p_flatcaf_sbnd", "p_caf_sbnd", "p_reco1_sbnd"]
+
+
+# --- progress lines while planning ---
+
+def test_planning_logs_each_definition_listed_and_the_metadata_read_so_far(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(duplicate_cleanup, "METADATA_BATCH_SIZE", 1)
+    monkeypatch.setattr(duplicate_cleanup, "PROGRESS_EVERY_BATCHES", 2)
+
+    plan_cleanup([RECO1, LARCV], duplicated_campaign())
+
+    lines = [r.getMessage() for r in caplog.records]
+    assert "cleanup: x_reco1_sbnd: 4 file(s) listed" in lines
+    assert "cleanup: x_larcvreco1_sbnd: 4 file(s) listed" in lines
+    assert "cleanup: read metadata of 2 of 4 file(s)" in lines
+    assert "cleanup: read metadata of 4 of 4 file(s)" in lines
+
+
+def test_planning_logs_nothing_per_batch_when_there_is_less_than_a_progress_step(caplog):
+    caplog.set_level(logging.INFO)
+
+    plan_cleanup([RECO1], duplicated_campaign())
+
+    assert not any("read metadata of" in r.getMessage() for r in caplog.records)
