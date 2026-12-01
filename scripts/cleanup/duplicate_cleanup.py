@@ -2,9 +2,9 @@
 Stage, keeping one worker's chain of outputs per input across its Output
 Definitions. Files are only ever retired: no location is removed and nothing
 on disk is deleted. Before a definition's files are retired their full paths
-are listed in <cache_dir>/<definition>_retired_files.txt, the only record of
+are listed in <cache_dir>/cleanup/<definition>_retired_files.txt, the only record of
 them: SAM cannot list a retired file. Per-file lines are
-logged to <cache_dir>/<campaign_stage_name>_cleanup.log only; the root logger
+logged to <cache_dir>/cleanup/<campaign_stage_name>_cleanup.log only; the root logger
 gets the summary lines. See docs/adr/0022.
 
 Public: clean_definitions() is the entry point (plan or resume, retire,
@@ -66,12 +66,17 @@ def _summary(level, message, *args, exc_info=False):
     _DETAIL.log(level, message, *args, exc_info=exc_info)
 
 
+def _cleanup_dir(cfg):
+    """<cache_dir>/cleanup: the log, plan, cache and retired-file lists."""
+    return os.path.join(cfg["cache_dir"], "cleanup")
+
+
 @contextlib.contextmanager
 def _cleanup_log(cfg, dry_run):
     """Appends the per-file lines to the stage's cleanup log for the
     duration; yields its path."""
-    path = os.path.join(cfg["cache_dir"], f"{cfg['campaign_stage_name']}_cleanup.log")
-    os.makedirs(cfg["cache_dir"], exist_ok=True)
+    path = os.path.join(_cleanup_dir(cfg), f"{cfg['campaign_stage_name']}_cleanup.log")
+    os.makedirs(_cleanup_dir(cfg), exist_ok=True)
     handler = logging.FileHandler(path)
     mark = "[dry run] " if dry_run else ""
     handler.setFormatter(logging.Formatter(f"%(asctime)s %(levelname)s {mark}%(message)s"))
@@ -475,14 +480,14 @@ def prefetch_metadata(cfg, definitions, sam):
 
 
 def _plan_path(cfg):
-    """<cache_dir>/cleanup_plan_<ini name>.json, next to the State File."""
+    """<cache_dir>/cleanup/cleanup_plan_<ini name>.json."""
     state_name = os.path.splitext(os.path.basename(cfg["state_file"]))[0]
     ini_name = state_name[len("state_"):] if state_name.startswith("state_") else state_name
-    return os.path.join(cfg["cache_dir"], f"cleanup_plan_{ini_name}.json")
+    return os.path.join(_cleanup_dir(cfg), f"cleanup_plan_{ini_name}.json")
 
 
 def _metadata_cache_path(cfg):
-    return os.path.join(cfg["cache_dir"], f"{cfg['campaign_stage_name']}_cleanup_metadata_cache.json")
+    return os.path.join(_cleanup_dir(cfg), f"{cfg['campaign_stage_name']}_cleanup_metadata_cache.json")
 
 
 def _load_metadata_cache(path, live):
@@ -528,7 +533,7 @@ def _write_plan(cfg, plan):
 
 
 def _retired_files_list_path(cfg, definition):
-    return os.path.join(cfg["cache_dir"], f"{definition}_retired_files.txt")
+    return os.path.join(_cleanup_dir(cfg), f"{definition}_retired_files.txt")
 
 
 def _list_retired_files(cfg, definition, files, sam):
@@ -731,7 +736,7 @@ def _load_unfinished_plan(cfg, definitions):
     path = progress.get("plan_path")
     if not path or progress.get("finished"):
         return None, None
-    _summary(logging.INFO, "cleanup: resuming the unfinished plan %s", path)
+    _summary(logging.INFO, "cleanup: resuming the unfinished plan")
     try:
         with open(path) as f:
             plan = json.load(f)
@@ -773,8 +778,8 @@ def clean_definitions(cfg, definitions, sam, dry_run=False):
     try:
         with _cleanup_log(cfg, dry_run) as log_path:
             _summary(
-                logging.INFO, "cleanup: started for %d definition(s) -- detailed log in %s",
-                len(definitions), log_path,
+                logging.INFO, "cleanup: started for %d definition(s)",
+                len(definitions),
             )
             _clean(cfg, definitions, sam, dry_run, result)
     except OSError as e:
@@ -798,7 +803,7 @@ def _clean(cfg, definitions, sam, dry_run, result):
         if not resumed:
             plan = plan_cleanup(definitions, sam, cache_path=_metadata_cache_path(cfg))
             path = _write_plan(cfg, plan)
-            _summary(logging.INFO, "cleanup: plan written to %s", path)
+            _summary(logging.INFO, "cleanup: plan written")
         result["plan_path"] = path
     except Exception as e:
         _summary(logging.ERROR, "cleanup: planning failed", exc_info=True)

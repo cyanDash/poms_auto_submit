@@ -22,7 +22,7 @@ CAF = {"name": "x_caf_sbnd", "depth": 2}
 
 
 def plan_path(cfg):
-    return os.path.join(cfg["cache_dir"], "cleanup_plan_my_stage.json")
+    return os.path.join(cfg["cache_dir"], "cleanup", "cleanup_plan_my_stage.json")
 
 
 def retired(plan):
@@ -694,10 +694,10 @@ def test_plan_file_is_named_after_the_ini_and_reads_back(tmp_path):
 
     result = clean_definitions(cfg, [RECO1], sam, dry_run=True)
 
-    assert result["plan_path"] == str(tmp_path / "campaign" / "cleanup_plan_my_stage.json")
+    assert result["plan_path"] == str(tmp_path / "campaign" / "cleanup" / "cleanup_plan_my_stage.json")
     with open(result["plan_path"]) as f:
         assert json.load(f) == plan_cleanup([RECO1], sam)
-    assert sorted(p.name for p in (tmp_path / "campaign").iterdir()) == [
+    assert sorted(p.name for p in (tmp_path / "campaign" / "cleanup").iterdir()) == [
         "cleanup_plan_my_stage.json", "my_stage_cleanup.log", "my_stage_cleanup_metadata_cache.json",
         "x_reco1_sbnd_retired_files.txt",
     ]
@@ -723,7 +723,7 @@ def make_cfg(tmp_path):
 
 
 def cleanup_log(tmp_path):
-    return (tmp_path / "my_stage_cleanup.log").read_text()
+    return (tmp_path / "cleanup" / "my_stage_cleanup.log").read_text()
 
 
 def test_apply_retires_the_other_workers_files_and_removes_no_location(tmp_path):
@@ -800,7 +800,7 @@ def test_file_already_retired_counts_as_success(tmp_path, caplog):
 # --- list of the retired files' full paths ---
 
 def retired_list(tmp_path, definition="x_reco1_sbnd"):
-    return tmp_path / f"{definition}_retired_files.txt"
+    return tmp_path / "cleanup" / f"{definition}_retired_files.txt"
 
 
 def test_full_paths_are_listed_before_the_first_retirement(tmp_path, caplog):
@@ -862,7 +862,7 @@ def test_failure_to_read_a_location_retires_nothing_in_that_definition(tmp_path)
 
 def test_failure_to_write_the_list_retires_nothing_in_that_definition(tmp_path):
     sam = duplicated_campaign()
-    retired_list(tmp_path).mkdir()
+    retired_list(tmp_path).mkdir(parents=True)
 
     result = clean_definitions(make_cfg(tmp_path), [RECO1], sam)
 
@@ -929,7 +929,7 @@ def test_dry_run_writes_the_plan_and_changes_nothing(tmp_path, caplog):
 
     assert result == {
         "ok": True, "plan_path": plan_path(cfg), "failure": None, "bad_inputs": {}, "skipped": [],
-        "retired_files_lists": [str(tmp_path / "x_reco1_sbnd_retired_files.txt")],
+        "retired_files_lists": [str(tmp_path / "cleanup" / "x_reco1_sbnd_retired_files.txt")],
     }
     with open(plan_path(cfg)) as f:
         assert json.load(f) == plan_cleanup([RECO1], duplicated_campaign())
@@ -1227,10 +1227,10 @@ def test_per_file_lines_go_to_the_cleanup_log_and_not_the_main_log(monkeypatch, 
 
     main = [r.getMessage() for r in caplog.records]
     assert main == [
-        f"cleanup: started for 2 definition(s) -- detailed log in {tmp_path}/my_stage_cleanup.log",
+        "cleanup: started for 2 definition(s)",
         "cleanup: x_larcvreco1_sbnd: 4 file(s) listed",
         "cleanup: x_reco1_sbnd: 4 file(s) listed",
-        f"cleanup: plan written to {tmp_path}/cleanup_plan_my_stage.json",
+        "cleanup: plan written",
         "cleanup: x_larcvreco1_sbnd: 4 file(s), 2 kept, 1 retired, 1 left in place",
         "cleanup: x_reco1_sbnd: 4 file(s), 2 kept, 2 retired, 0 left in place",
         "cleanup: verified 2 input(s)",
@@ -1289,10 +1289,10 @@ def test_command_line_dry_run_writes_the_plan_in_the_working_directory(tmp_path,
     code = duplicate_cleanup.main(["--dataset", "x_reco1_sbnd", "--dataset", "x_larcvreco1_sbnd", "--dry-run"], sam=sam)
 
     assert code == 0
-    with open(tmp_path / "cleanup_plan_duplicate_cleanup.json") as f:
+    with open(tmp_path / "cleanup" / "cleanup_plan_duplicate_cleanup.json") as f:
         assert json.load(f) == plan_cleanup([RECO1, LARCV], duplicated_campaign())
     assert sam.retire_calls == []
-    assert sorted(os.listdir(tmp_path)) == [
+    assert sorted(os.listdir(tmp_path / "cleanup")) == [
         "cleanup_plan_duplicate_cleanup.json", "duplicate_cleanup_cleanup.log", "duplicate_cleanup_cleanup_metadata_cache.json",
         "x_larcvreco1_sbnd_retired_files.txt", "x_reco1_sbnd_retired_files.txt",
     ]
@@ -1585,7 +1585,7 @@ def test_a_failed_plan_still_saves_what_it_read(tmp_path):
 def test_clean_definitions_caches_in_the_stage_cache_directory(tmp_path):
     clean_definitions(make_cfg(tmp_path), [RECO1, LARCV], duplicated_campaign(), dry_run=True)
 
-    assert (tmp_path / "my_stage_cleanup_metadata_cache.json").exists()
+    assert (tmp_path / "cleanup" / "my_stage_cleanup_metadata_cache.json").exists()
 
 
 # --- retrying a dropped SAM connection, and saving the cache as it goes ---
@@ -1783,7 +1783,7 @@ def test_prefetch_writes_its_lines_to_the_cleanup_log(tmp_path):
 
     duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], duplicated_campaign())
 
-    assert "prefetch: 8 new file(s) of 8 listed" in (tmp_path / "my_stage_cleanup.log").read_text()
+    assert "prefetch: 8 new file(s) of 8 listed" in (tmp_path / "cleanup" / "my_stage_cleanup.log").read_text()
 
 
 def test_a_dropped_connection_while_prefetching_is_retried_without_a_main_log_line(monkeypatch, tmp_path, caplog):
@@ -1795,7 +1795,7 @@ def test_a_dropped_connection_while_prefetching_is_retried_without_a_main_log_li
     duplicate_cleanup.prefetch_metadata(cfg, [RECO1, LARCV], sam)
 
     assert caplog.records == []
-    assert "retry in" in (tmp_path / "my_stage_cleanup.log").read_text()
+    assert "retry in" in (tmp_path / "cleanup" / "my_stage_cleanup.log").read_text()
 
 
 def test_a_failed_prefetch_keeps_what_it_read(monkeypatch, tmp_path):

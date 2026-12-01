@@ -113,3 +113,18 @@ def test_a_test_submission_does_not_count():
 def test_no_data_or_a_condor_q_error_means_not_yet():
     assert expected([(real(1), Progress("no_data"))]) is False
     assert expected([(real(1), ERROR), (real(2), Progress("live", 90.0))]) is False
+
+
+def test_a_handled_recovery_is_logged_without_a_path(tmp_path, caplog):
+    import logging
+    import state
+
+    caplog.set_level(logging.INFO)
+    cfg = make_cfg(
+        do_recovery=True, last_split=5, max_splits=5, cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
+    )
+    state.write(cfg, "recovery_handled", True)
+
+    assert CampaignSnapshot(cfg, [entry(1)], lambda *a: Progress("finished", 100.0)).recovery_ready() is False
+
+    assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("recovery")] == ["recovery: already handled"]

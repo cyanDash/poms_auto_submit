@@ -653,3 +653,50 @@ def test_an_entry_point_starts_from_another_directory(tmp_path, script):
     )
 
     assert result.returncode == 0, result.stdout
+
+
+# --- log lines and the pointers at the end of a run ---
+
+def test_the_log_pointers_name_the_logs_directory_once_then_each_active_step(caplog):
+    caplog.set_level(logging.INFO)
+    cfg = make_cfg(cache_dir="/x/logs/camp", log_pointers=[psc.CLEANUP_POINTER, "The migration logs can be found in $LOGS/migration/"])
+
+    psc.log_pointers(cfg)
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "LOGS=/x/logs/camp/",
+        "The retired file paths and cleanup logs are listed in $LOGS/cleanup/",
+        "The migration logs can be found in $LOGS/migration/",
+    ]
+
+
+def test_there_are_no_pointers_when_no_step_ran(caplog):
+    caplog.set_level(logging.INFO)
+
+    psc.log_pointers(make_cfg(cache_dir="/x/logs/camp"))
+
+    assert caplog.records == []
+
+
+def test_a_run_that_does_cleanup_points_at_the_cleanup_logs(monkeypatch, tmp_path):
+    cfg, _ = run_with_cleanup_gate(monkeypatch, tmp_path, ready=True, dry_run=False)
+
+    assert cfg["log_pointers"] == [psc.CLEANUP_POINTER]
+
+
+def test_a_run_that_does_no_cleanup_has_no_pointers(monkeypatch, tmp_path):
+    cfg, _ = run_with_cleanup_gate(monkeypatch, tmp_path, ready=False, dry_run=False)
+
+    assert "log_pointers" not in cfg
+
+
+def test_the_log_directory_is_absolute_even_for_a_relative_config_path(monkeypatch, tmp_path):
+    (tmp_path / "configs").mkdir()
+    ini = tmp_path / "configs" / "c.ini"
+    ini.write_text("[poms]\nexperiment = sbnd\ncampaign_name = camp\ncampaign_stage_name = s\n[decision]\npct_complete_threshold = 70\nmax_splits = 5\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(psc, "setup_poms_client_path", lambda: None)
+
+    cfg = psc.load_config("configs/c.ini")
+
+    assert cfg["cache_dir"] == str(tmp_path / "logs" / "camp")

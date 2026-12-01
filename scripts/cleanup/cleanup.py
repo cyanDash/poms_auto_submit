@@ -57,14 +57,7 @@ def run_cleanup(cfg, session, sam=None, dry_run=False):
     result = duplicate_cleanup.clean_definitions(cfg, definitions, sam, dry_run=dry_run)
 
     if result["skipped"]:
-        logging.info(
-            "cleanup: %d file(s) left in place, has children outside the plan (listed in %s)",
-            len(result["skipped"]), result["plan_path"],
-        )
-    if result["retired_files_lists"]:
-        logging.info(
-            "cleanup: full paths of the files to retire are listed in %s", ", ".join(result["retired_files_lists"]),
-        )
+        logging.info("cleanup: %d file(s) left in place, they have children outside the plan", len(result["skipped"]))
     if result["bad_inputs"]:
         logging.error(
             "cleanup: verification failed for %d input(s): %s -- %s",
@@ -79,7 +72,7 @@ def run_cleanup(cfg, session, sam=None, dry_run=False):
         )
         return False
     if dry_run:
-        logging.info("dry-run: plan written to %s -- nothing retired, switch left on", result["plan_path"])
+        logging.info("dry-run: plan written -- nothing retired, switch left on")
         return True
 
     logging.info(

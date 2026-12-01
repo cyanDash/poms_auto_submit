@@ -321,7 +321,7 @@ What follows for this repo:
   retired parent can be recognised (its own metadata names a parent SAM does
   not have), but its input cannot be found through that parent.
 - Retired files cannot be found again through SAM. Cleanup writes their
-  full paths to `logs/<campaign_name>/<definition>_retired_files.txt`
+  full paths to `logs/<campaign_name>/cleanup/<definition>_retired_files.txt`
   before it retires them (docs/adr/0022).
 - `test/helpers.py`'s `FakeSam` behaves this way.
 
