@@ -20,6 +20,11 @@ GOOD_LOG = "Done Mirroring Dataset!!!!\nFinished Sun Nov 8 18:11:27 CST 2026 exi
 
 
 @pytest.fixture(autouse=True)
+def not_on_a_gpvm(monkeypatch):
+    monkeypatch.setattr(migration.socket, "gethostname", lambda: "elsewhere.fnal.gov")
+
+
+@pytest.fixture(autouse=True)
 def stub_poms_client(monkeypatch):
     monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
 
@@ -33,6 +38,9 @@ class FakeSsh:
         self.claim = claim
         self.down_for = down_for  # every host fails this many attempts first
         self.no_token = set()
+        # 15-minute load per machine; the default ranks 01 least loaded to 07 most.
+        self.loads = {host: 0.1 * i for i, host in enumerate(HOSTS)}
+        self.probed = []
         self.launches = []
         self.logs = []
         self.attempts = []
@@ -44,6 +52,11 @@ class FakeSsh:
             if host in self.down:
                 return 255, ""
             return 1, "".join(f"\t123.{s}\t(Detached)\n" for s in self.screens.get(host, ()))
+        if words[0] == "uptime":
+            self.probed.append(host)
+            if host in self.down:
+                return 255, ""
+            return 0, f" 12:00:01 up 5 days, 3 users,  load average: 9.00, 5.00, {self.loads[host]:.2f}\n"
         if words[0] == "htgettoken":
             self.attempts.append(host)
             if self.down_for > 0:
@@ -149,6 +162,50 @@ def test_ssh_failure_moves_the_same_definition_to_the_next_machine(tmp_path):
     assert ssh.launches == [(DEFS[0], HOSTS[1]), (DEFS[1], HOSTS[3]), (DEFS[2], HOSTS[4])]
 
 
+def test_the_three_least_loaded_machines_are_used_least_loaded_first(tmp_path):
+    cfg = make_migration_cfg(tmp_path)
+    ssh = FakeSsh()
+    ssh.loads.update({HOSTS[0]: 4.0, HOSTS[1]: 0.5, HOSTS[2]: 9.0, HOSTS[3]: 0.1, HOSTS[4]: 2.0, HOSTS[5]: 0.3, HOSTS[6]: 7.0})
+    advance(cfg, ssh)
+    assert ssh.launches == list(zip(DEFS, [HOSTS[3], HOSTS[5], HOSTS[1]]))
+
+
+def test_every_idle_machine_is_asked_for_its_load_except_the_one_running_the_cron(tmp_path, monkeypatch):
+    monkeypatch.setattr(migration.socket, "gethostname", lambda: "sbndgpvm01.fnal.gov")
+    cfg = make_migration_cfg(tmp_path)
+    ssh = FakeSsh()
+    advance(cfg, ssh)
+    assert ssh.probed == list(HOSTS[1:])
+    assert ssh.launches == list(zip(DEFS, HOSTS[1:4]))
+
+
+def test_a_machine_running_a_migration_is_not_asked_and_not_chosen(tmp_path):
+    cfg = make_migration_cfg(tmp_path, [f"d{i}" for i in range(5)])
+    ssh = FakeSsh()
+    advance(cfg, ssh)
+    ssh.probed.clear()
+    advance(cfg, ssh)
+    assert ssh.probed == list(HOSTS[3:])
+    assert ssh.launches[3:] == [("d3", HOSTS[3]), ("d4", HOSTS[4])]
+
+
+def test_a_load_that_cannot_be_read_leaves_the_machine_out(tmp_path):
+    cfg = make_migration_cfg(tmp_path, ["d1"])
+    ssh = FakeSsh()
+    plain = ssh.__call__
+    ssh2 = lambda host, command: (0, "garbled\n") if command == "uptime" and host == HOSTS[0] else plain(host, command)
+    advance(cfg, ssh2)
+    assert ssh.launches == [("d1", HOSTS[1])]
+
+
+def test_no_machine_answering_starts_nothing_and_retries_next_run(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path)
+    ssh = FakeSsh(down=set(HOSTS))
+    advance(cfg, ssh)
+    assert ssh.launches == [] and records(cfg) == {}
+    assert "no machine answered the load check" in caplog.text
+
+
 def test_machine_without_a_token_is_skipped_at_once(tmp_path):
     cfg = make_migration_cfg(tmp_path, ["d1"])
     ssh = FakeSsh()
@@ -158,24 +215,17 @@ def test_machine_without_a_token_is_skipped_at_once(tmp_path):
     assert records(cfg)["d1"]["host"] == HOSTS[2]
 
 
-def test_last_definition_circles_back_from_07_to_01(tmp_path):
+def test_only_machines_that_answer_the_load_check_are_used(tmp_path):
     cfg = make_migration_cfg(tmp_path, ["d1", "d2"])
-    ssh = FakeSsh(down=set(HOSTS[:5]) | {HOSTS[6]})  # only 06 is up at first
-
-    def recovers_after_07(host, command):
-        result = ssh(host, command)
-        if host == HOSTS[6]:
-            ssh.down.discard(HOSTS[0])
-        return result
-
-    advance(cfg, recovers_after_07)
-    assert ssh.attempts == list(HOSTS) + [HOSTS[0]]
-    assert ssh.launches == [("d1", HOSTS[5]), ("d2", HOSTS[0])]
+    ssh = FakeSsh(down=set(HOSTS[:5]) | {HOSTS[6]})  # only 06 is up
+    advance(cfg, ssh)
+    assert ssh.launches == [("d1", HOSTS[5])]
+    assert "d2" not in records(cfg)
 
 
 def test_keeps_circling_until_submitted_and_pauses_between_failed_passes(tmp_path):
     cfg = make_migration_cfg(tmp_path, ["d1"])
-    ssh = FakeSsh(down_for=len(HOSTS) + 2)
+    ssh = FakeSsh(down_for=migration.BEST_MACHINES + 2)
     sleeps = []
     advance(cfg, ssh, sleeps=sleeps)
     assert ssh.launches == [("d1", HOSTS[2])]
@@ -186,7 +236,7 @@ def test_failed_pass_renews_the_ticket(tmp_path):
     cfg = make_migration_cfg(tmp_path, ["d1"])
     ticket = FakeTicket()
     migration.advance(
-        cfg, ssh=FakeSsh(down_for=len(HOSTS)), ticket=ticket, sleep=lambda s: None,
+        cfg, ssh=FakeSsh(down_for=migration.BEST_MACHINES), ticket=ticket, sleep=lambda s: None,
         sbnd=Counts(), sbn=Counts(),
     )
     assert ticket.renewed == 1
@@ -197,8 +247,8 @@ def test_more_definitions_than_machines_wait_for_a_free_one(tmp_path):
     cfg = make_migration_cfg(tmp_path, defs)
     ssh = FakeSsh()
     advance(cfg, ssh)
-    assert [h for _, h in ssh.launches] == list(HOSTS)
-    assert "d7" not in records(cfg) and "d8" not in records(cfg)
+    assert [h for _, h in ssh.launches] == list(HOSTS[:3])
+    assert "d3" not in records(cfg) and "d8" not in records(cfg)
 
 
 def test_busy_machine_is_skipped_on_a_later_run(tmp_path):
@@ -208,7 +258,7 @@ def test_busy_machine_is_skipped_on_a_later_run(tmp_path):
     finish(cfg, "d2")
     ssh.screens[HOSTS[2]].clear()
     advance(cfg, ssh)
-    assert ssh.launches[-1] == ("d7", HOSTS[2])
+    assert ssh.launches[3:] == [("d3", HOSTS[2]), ("d4", HOSTS[3]), ("d5", HOSTS[4])]
 
 
 # --- polling ---

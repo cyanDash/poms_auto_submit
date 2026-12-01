@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shlex
+import socket
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,8 @@ import state
 
 SECTION = "migration"
 HOSTS = tuple(f"sbndgpvm{n:02d}.fnal.gov" for n in range(1, 8))
+BEST_MACHINES = 3
+LOAD_COMMAND = "uptime"
 FAILED_PASS_WAIT_SECONDS = 60
 SSH_TIMEOUT_SECONDS = 30
 SSH_FAILED = 255
@@ -233,24 +236,62 @@ def _poll(definition, record, ssh, sbnd, sbn):
     return record
 
 
-def _launch_all(cfg, records, pending, ssh, ticket, sleep):
-    """Starts each pending definition on its own machine, walking 01..07 and
-    around again past any SSH failure. Leaves the rest when no machine is free."""
+def _load15(output):
+    """The 15-minute load average in `uptime` output, or None."""
+    if "load average:" not in output:
+        return None
+    fields = output.split("load average:")[1].strip().split(", ")
+    try:
+        return float(fields[2].strip().replace(",", "."))  # some locales print decimal commas
+    except (IndexError, ValueError):
+        return None
+
+
+def _least_loaded(ssh, hosts, count=BEST_MACHINES):
+    """The `count` machines of `hosts` with the lowest 15-minute load, lowest
+    first. A machine that cannot be asked is left out."""
+    loads = {}
+    for host in hosts:
+        rc, out = ssh(host, LOAD_COMMAND)
+        load = _load15(out) if rc == 0 else None
+        if load is None:
+            logging.warning("migration: could not read the load of %s -- not used", host)
+        else:
+            loads[host] = load
+    ranked = sorted(loads, key=lambda host: (loads[host], host))
+    if ranked:
+        logging.info(
+            "migration: machines by 15-minute load: %s", ", ".join(f"{h} {loads[h]:.2f}" for h in ranked),
+        )
+    return ranked[:count]
+
+
+def _launch_all(cfg, records, pending, ssh, ticket, sleep, local_host):
+    """Starts each pending definition on its own machine: the BEST_MACHINES
+    least loaded of the idle ones other than `local_host`, in that order and
+    around again past any SSH failure. Leaves the rest when no machine is
+    free."""
+    busy = {r["host"] for r in records.values() if r["status"] == RUNNING}
+    idle = [h for h in HOSTS if h not in busy and h.split(".")[0] != local_host]
+    order = _least_loaded(ssh, idle)
+    if not order:
+        logging.warning("migration: no machine answered the load check -- nothing started, will retry next run")
+        return
     position = 0
     failures = 0
     while pending:
         definition = pending[0]
         previous = records.get(definition, {})
         if previous.get("status") == NOT_STARTED and failures == 0:
-            position = HOSTS.index(previous["host"]) + 1 if previous["host"] in HOSTS else position
+            position = order.index(previous["host"]) + 1 if previous["host"] in order else position
         busy = {r["host"] for r in records.values() if r["status"] == RUNNING}
-        free = [h for h in HOSTS if h not in busy]
+        free = [h for h in order if h not in busy]
         if not free:
             logging.info("migration: every machine is busy, %d definition(s) wait for a later run", len(pending))
             return
-        while HOSTS[position % len(HOSTS)] in busy:
+        while order[position % len(order)] in busy:
             position += 1
-        host = HOSTS[position % len(HOSTS)]
+        host = order[position % len(order)]
         position += 1
 
         log = _log_path(cfg, definition)
@@ -279,7 +320,7 @@ def _launch_all(cfg, records, pending, ssh, ticket, sleep):
             failures = 0
 
 
-def _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run):
+def _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run, local_host):
     records = {}
     for definition, record in (state.read(cfg, SECTION, {}) or {}).items():
         polled = _poll(definition, record, ssh, sbnd, sbn) if record["status"] == RUNNING else record
@@ -295,7 +336,7 @@ def _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run):
 
     os.makedirs(os.path.dirname(_log_path(cfg, "x")), exist_ok=True)
     state.write(cfg, SECTION, records)
-    _launch_all(cfg, records, pending, ssh, ticket, sleep)
+    _launch_all(cfg, records, pending, ssh, ticket, sleep, local_host)
 
     failed = sorted(d for d in definitions if records.get(d, {}).get("status") == FAILED)
     for definition in failed:
@@ -317,7 +358,10 @@ def _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run):
     return not (failed or held)
 
 
-def advance(cfg, dry_run=False, ssh=None, ticket=None, ticket_factory=None, sleep=time.sleep, sbnd=None, sbn=None):
+def advance(
+    cfg, dry_run=False, ssh=None, ticket=None, ticket_factory=None, sleep=time.sleep, sbnd=None, sbn=None,
+    local_host=None,
+):
     """One hourly step: polls started jobs, starts the rest, and turns the
     switch off once every Output Definition is verified in SBN. A dry run
     only reads. Returns False when something needs attention."""
@@ -333,14 +377,15 @@ def advance(cfg, dry_run=False, ssh=None, ticket=None, ticket_factory=None, slee
             "migration: no output definitions recorded -- switch stays on", extra={"failure": "output_definitions"},
         )
         return False
+    local_host = local_host or socket.gethostname().split(".")[0]
     sbnd = sam_client.get_sam_client(SOURCE_EXPERIMENT, sbnd)
     sbn = sam_client.get_sam_client(TARGET_EXPERIMENT, sbn)
 
     if ticket is not None:
-        return _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run)
+        return _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run, local_host)
     try:
         with (ticket_factory or Ticket)() as held:
-            return _advance_with(cfg, definitions, held, ssh or held.ssh, sbnd, sbn, sleep, dry_run)
+            return _advance_with(cfg, definitions, held, ssh or held.ssh, sbnd, sbn, sleep, dry_run, local_host)
     except (TicketError, OSError) as error:
         logging.error(
             "migration: no Kerberos ticket (%s) -- nothing started, switch stays on", error,
