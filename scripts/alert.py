@@ -21,7 +21,7 @@ from email.message import EmailMessage
 SMTP_HOST = "smtp.fnal.gov"
 SMTP_PORT = 25
 SMTP_TIMEOUT_SECONDS = 20
-# Mimecast rejects a sender whose local part is the recipient's own (ADR-0030).
+# Mimecast rejects a sender whose local part is the recipient's own (ADR-0025).
 SENDER = "poms_auto_submit <noreply@fnal.gov>"
 RUNS_IN_LOG_TAIL = 2
 RUN_START = re.compile(r"===== \w+ run start =====")
@@ -66,7 +66,8 @@ class Alerter(logging.Handler):
 
     def activate(self, dry_run=False):
         """Listen to the root logger's alert events; call after logging is set up
-        so the log file already holds the record that raised the alert."""
+        so the log file already holds the record that raised the alert. Events
+        are INFO or WARNING records, so the root logger must be at INFO or lower."""
         self.dry_run = dry_run
         root = logging.getLogger()
         if self not in root.handlers:

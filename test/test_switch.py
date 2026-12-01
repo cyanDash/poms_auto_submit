@@ -111,13 +111,7 @@ def run_with_alerts(tmp_path, monkeypatch, run, extra=EMAIL, *args):
     path = make_config_file(tmp_path, monkeypatch, extra=extra)
     monkeypatch.setattr(psc, "run", run)
     monkeypatch.setattr(sys, "argv", ["poms_auto_submit.py", "--config", str(path), *args])
-    try:
-        return psc.main()
-    finally:
-        import alert, logging
-        root = logging.getLogger()
-        for handler in [h for h in root.handlers if isinstance(h, alert.Alerter)]:
-            root.removeHandler(handler)
+    return psc.main()
 
 
 def boom(cfg, dry_run):
@@ -159,3 +153,14 @@ def test_a_crash_with_no_recipient_still_returns_1(tmp_path, monkeypatch):
 
     assert run_with_alerts(tmp_path, monkeypatch, boom, extra="") == 1
     assert sent == []
+
+
+def test_main_logs_at_info_so_milestone_events_reach_the_alerter(tmp_path, monkeypatch):
+    import logging
+
+    levels = []
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: levels.append(kwargs.get("level")))
+
+    run_with_alerts(tmp_path, monkeypatch, lambda cfg, dry_run: None)
+
+    assert levels == [logging.INFO]
