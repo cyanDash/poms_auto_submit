@@ -64,22 +64,29 @@ pct_complete_threshold = 70
 submit_two_slices = 0
 
 ; total number of slices this campaign stage needs; submission stops once
-; the script has submitted that many (it keeps the count in its state file)
+; the script has submitted that many (it keeps the count in its state file).
+; When recovery switches the stage to a Recovery Dataset, the script replaces this
+; with ceil(files / N) for an nfiles(N) split.
 max_splits = 5
 
 ; when true, a run is only a Test Launch: it submits once with the stage's
 ; test_param_overrides (set its subgroup to `test` in POMS) and does nothing
-; else -- no planning, in-flight checks, last_split, switch, lock, stragglers, recovery or cleanup
+; else.
 test_launch = 0
 
 ; when true, automatically build a Recovery Dataset and submit it once the
-; Input Dataset is exhausted. Never changed by the script.
+; Input Dataset is exhausted.
 do_recovery = 1
 
 ; when true, automatically retire duplicate output files in SAM once the
-; campaign is fully done (nothing is deleted from disk), then turn the
-; campaign off in its state file.
+; campaign is fully done (nothing is deleted from disk).
 do_cleanup = 0
+
+; Optional alert mail: sent when a run crashes and on milestones (max_splits
+; reached, recovery submitted, everything done).
+[email]
+; who receives the alert mail; leave empty to send none
+to = you@example.org
 ```
 
 Set `campaign_name`/`campaign_stage_name` to a campaign stage you own.
