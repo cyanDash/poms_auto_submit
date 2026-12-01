@@ -27,6 +27,8 @@ import sam_client
 import state
 
 METADATA_BATCH_SIZE = 500
+# Planning reads minutes of metadata without other output, so say how far it is.
+PROGRESS_EVERY_BATCHES = 20
 LIVE_CHECK_BATCH_SIZE = 200
 # Files named in one failure message; the plan file lists them all.
 MAX_FILES_NAMED = 20
@@ -105,9 +107,15 @@ def _metadata_row(md):
 def _fetch_metadata(sam, names, known):
     """Adds {name: {process_id, parents, tag}} to `known` for every name
     SAM has and `known` lacks. SAM leaves out a retired file."""
-    for batch in _batches(set(names) - set(known), METADATA_BATCH_SIZE):
+    batches = list(_batches(set(names) - set(known), METADATA_BATCH_SIZE))
+    total = sum(len(batch) for batch in batches)
+    done = 0
+    for number, batch in enumerate(batches, start=1):
         for md in sam.getMultipleMetadata(batch):
             known[md["file_name"]] = _metadata_row(md)
+        done += len(batch)
+        if number % PROGRESS_EVERY_BATCHES == 0:
+            _summary(logging.INFO, "cleanup: read metadata of %d of %d file(s)", done, total)
 
 
 def _is_gone(sam, name, known, gone):
@@ -262,6 +270,7 @@ def plan_cleanup(definitions, sam):
     definition_of = {}
     for d in ordered:
         listed[d["name"]] = sorted(sam.listFiles(defname=d["name"]))
+        _summary(logging.INFO, "cleanup: %s: %d file(s) listed", d["name"], len(listed[d["name"]]))
         report[d["name"]] = {
             "name": d["name"], "depth": d["depth"],
             "retire": [], "skipped": [], "ungrouped": [],

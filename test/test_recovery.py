@@ -532,3 +532,43 @@ def test_max_splits_is_left_alone_and_a_sam_failure_logged_when_the_files_cannot
     assert cfg["max_splits"] == 5
     assert state.read(cfg, "max_splits") is None
     assert failure_modes(caplog) == ["sam_error"]
+
+
+# --- recovery asks for more memory ---
+
+class MemorySession(FakeSession):
+    def update_stage_params(self, updates):
+        self.calls.append(("update_stage_params", updates))
+
+
+def _recover_memory(tmp_path, monkeypatch, overrides):
+    session = MemorySession(
+        progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}],
+        stage={"dataset": "input_dataset", "param_overrides": overrides},
+    )
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), session) == "recovery_submitted"
+    return session
+
+
+@pytest.mark.parametrize("before, after", [("3GB", "4GB"), ("2GB", "3GB"), ("4GB", "6GB"), ("2000MB", "3000MB"), ("2gb", "3GB")])
+def test_the_recovery_slice_gets_one_and_a_half_times_the_memory_rounded_down(tmp_path, monkeypatch, before, after):
+    session = _recover_memory(tmp_path, monkeypatch, [["-Osubmit.cpu=", "1"], ["-Osubmit.memory=", before]])
+
+    updates = [c[1] for c in session.calls if c[0] == "update_stage_params"]
+    assert updates == [{"-Osubmit.memory=": after}]
+
+
+def test_the_memory_is_raised_after_the_dataset_switch_and_before_the_launch(tmp_path, monkeypatch):
+    session = _recover_memory(tmp_path, monkeypatch, [["-Osubmit.memory=", "3GB"]])
+
+    kinds = [c[0] for c in session.calls]
+    assert kinds.index("set_recovery_input_dataset") < kinds.index("update_stage_params") < kinds.index("submit_next_slice")
+
+
+@pytest.mark.parametrize("overrides", [[], [["-Osubmit.cpu=", "1"]], [["-Osubmit.memory=", "plenty"]], [["-Osubmit.memory=", ""]], [["-Osubmit.memory=", "1GB"]]])
+def test_the_memory_is_left_alone_when_the_stage_has_none_it_cannot_be_read_or_it_would_not_change(tmp_path, monkeypatch, overrides):
+    session = _recover_memory(tmp_path, monkeypatch, overrides)
+
+    assert not any(c[0] == "update_stage_params" for c in session.calls)

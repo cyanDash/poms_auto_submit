@@ -94,6 +94,27 @@ def _set_max_splits(cfg, session, dataset):
     )
 
 
+MEMORY_KEY = "-Osubmit.memory="
+MEMORY_FACTOR = 1.5
+_MEMORY = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(GB|MB)\s*$", re.IGNORECASE)
+
+
+def _raise_memory(session, stage):
+    """The retried inputs failed once, so give the recovery slice int(1.5 x) the
+    stage's `-Osubmit.memory=`. Left alone when the stage has none, it is not
+    `<number>GB|MB`, or the result would not differ."""
+    current = next((v for k, v in stage.get("param_overrides") or [] if k == MEMORY_KEY), None)
+    match = _MEMORY.match(current or "")
+    if not match:
+        logging.info("recovery: no readable %s in the stage -- memory stays %r", MEMORY_KEY, current)
+        return
+    raised = f"{int(float(match.group(1)) * MEMORY_FACTOR)}{match.group(2).upper()}"
+    if raised == current:
+        return
+    logging.info("recovery: memory %s -> %s for the recovery slice", current, raised)
+    session.update_stage_params({MEMORY_KEY: raised})
+
+
 def evaluate_and_run_recovery(cfg, session):
     """Runs at most once per campaign stage. Reads the recorded Output
     Definitions and never infers them. Returns
@@ -141,6 +162,7 @@ def evaluate_and_run_recovery(cfg, session):
     persist_last_split(cfg, 0)
     cfg["last_split"] = 0
     _set_max_splits(cfg, session, recovery_dataset)
+    _raise_memory(session, stage)
 
     try:
         plan = plan_next_slices(cfg, session)
