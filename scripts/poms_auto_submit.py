@@ -103,7 +103,7 @@ def _manage_stragglers(cfg, snapshot, dry_run):
         stragglers.manage(cfg, snapshot, dry_run=dry_run)
     except OSError:
         logging.exception(
-            "straggler check failed -- continuing with cleanup and recovery", extra={"failure": "straggler_failed"},
+            "trailing job check failed -- continuing with cleanup and recovery", extra={"failure": "straggler_failed"},
         )
 
 
