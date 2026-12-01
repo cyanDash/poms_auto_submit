@@ -92,7 +92,9 @@ def _remove(cfg, s, record, remove, dry_run):
         logging.warning("dry-run: would condor_rm submission_id=%s jobsub_job_id=%s %s", sid, jobsub_job_id, detail)
         return False
     if remove(cfg["experiment"], jobsub_job_id):
-        logging.warning("condor_rm removed stalled trailing job submission_id=%s jobsub_job_id=%s %s", sid, jobsub_job_id, detail)
+        logging.warning(
+            "submission %s has been removed for stalling (condor_rm of jobsub_job_id=%s, %s)", sid, jobsub_job_id, detail,
+        )
         return True
     logging.warning(
         "condor_rm FAILED for stalled trailing job submission_id=%s jobsub_job_id=%s %s -- will retry", sid, jobsub_job_id, detail,
