@@ -381,12 +381,12 @@ def test_run_dry_run_does_not_evaluate_recovery_at_max_splits(monkeypatch, tmp_p
     assert "recovery" not in events
 
 
-def run_plan(monkeypatch, tmp_path, session, plan, last_split):
+def run_plan(monkeypatch, tmp_path, session, plan, last_split, **cfg_overrides):
     config_path = make_config_file(tmp_path)
     monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
     monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: session)
     patch_snapshot(monkeypatch, plan=plan, recovery=False)
-    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=last_split)
+    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=last_split, **cfg_overrides)
     psc.run(cfg, dry_run=False)
 
 
@@ -528,3 +528,23 @@ def test_run_test_launch_logs_a_failed_launch_instead_of_crashing(monkeypatch, c
 
     assert any(r.levelname == "ERROR" and "LaunchFailed" in r.getMessage() for r in caplog.records)
     assert failure_modes(caplog) == ["launch_failed"]
+
+
+def test_poms_running_out_of_splits_is_mailed_only_the_first_time(monkeypatch, tmp_path, caplog):
+    caplog.set_level("INFO")
+
+    for _ in range(3):
+        run_plan(monkeypatch, tmp_path, RecordingSessionNoMoreSplits(), [True], last_split=2)
+
+    assert alert_events(caplog) == ["POMS has no more splits: 2 of 5 slices submitted"]
+
+
+def test_poms_running_out_of_splits_is_not_mailed_once_recovery_is_handled(monkeypatch, tmp_path, caplog):
+    # After a recovery the stage is on the Recovery Dataset, with fewer splits than max_splits
+    # (last_split was reset to 0), so every hourly run asks POMS for a split it will not give.
+    caplog.set_level("INFO")
+    state.write({"state_file": str(tmp_path / "state.json")}, "recovery_handled", True)
+
+    run_plan(monkeypatch, tmp_path, RecordingSessionNoMoreSplits(), [True], last_split=1, do_recovery=True)
+
+    assert alert_events(caplog) == []

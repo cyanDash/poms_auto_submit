@@ -159,6 +159,16 @@ def submit_plan(cfg, session, plan):
     return SUBMITTED
 
 
+def _milestone_seen(cfg, key):
+    """Whether the milestone `key` was already mailed; records it when not (State
+    File section `milestones`)."""
+    seen = state.read(cfg, "milestones", {}) or {}
+    if seen.get(key):
+        return True
+    state.write(cfg, "milestones", {**seen, key: True})
+    return False
+
+
 def run(cfg, dry_run):
     import poms_client as pc
 
@@ -199,10 +209,11 @@ def run(cfg, dry_run):
     if result == EXHAUSTED:
         # POMS ran out of splits before max_splits; infer before recovery
         # can switch the stage to the Recovery Dataset.
-        logging.info(
-            "POMS has no more splits: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],
-            extra={"alert": f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"},
-        )
+        message = f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"
+        # Once recovery has run the stage is on the Recovery Dataset, which has fewer splits than
+        # max_splits, so every later run asks POMS for a split it will not give: mail only the first.
+        stale = cfg["do_recovery"] and recovery.is_handled(cfg)
+        logging.info(message, extra=None if stale or _milestone_seen(cfg, "no_more_splits") else {"alert": message})
         infer_output_definitions(cfg, session, dry_run)
         if CampaignSnapshot.take(cfg, session).recovery_ready():
             recovery.evaluate_and_run_recovery(cfg, session)
