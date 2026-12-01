@@ -683,3 +683,137 @@ def test_the_job_gets_an_absolute_log_path_when_cache_dir_is_relative(tmp_path, 
     assert ssh.logs and all(os.path.isabs(log) for log in ssh.logs)
     assert all(log.startswith(str(tmp_path / "logs" / "my_stage" / "migration")) for log in ssh.logs)
     assert all(os.path.isabs(r["log"]) for r in records(cfg).values())
+
+
+# --- migrate_definition.sh: the checks around the mirror scripts ---
+
+FAKE_SAMWEB = '''#!{python}
+import json, os, sys
+path = os.environ["FAKE_SAM"]
+state = json.load(open(path))
+args = sys.argv[1:]
+open(path + ".calls", "a").write(" ".join(args) + "\\n")
+experiment, command, rest = args[1], args[2], args[3:]
+files, migrate = state["files"], state["migrate"]
+if command == "list-definition-files":
+    if "--summary" in rest:
+        print("File count:\\t%d" % len(files))
+    else:
+        print("\\n".join(files))
+elif command == "list-files":
+    dim = rest[0]
+    if dim.startswith("file_name "):
+        wanted = dim[len("file_name "):].split(",")
+        have = state["in_sbn"] if experiment == "sbn" else files
+        print("\\n".join(n for n in wanted if n in have))
+    elif dim.endswith("and sbn.migrate 0,1,2"):
+        print("\\n".join(f for f in files if migrate.get(f) in (0, 1, 2)))
+    elif dim.endswith("minus sbn.migrate 0"):
+        print("\\n".join(f for f in files if migrate.get(f) != 0))
+    else:
+        sys.exit("unexpected dimension: " + dim)
+else:
+    sys.exit("unexpected command: " + command)
+'''
+
+# Stands in for the two mirror scripts: the first mirrors every file except those in "skip".
+FAKE_PYTHON = '''#!{python}
+import json, os, sys
+path = os.environ["FAKE_SAM"]
+state = json.load(open(path))
+script = os.path.basename(sys.argv[1])
+open(path + ".calls", "a").write("python " + script + "\\n")
+if script == "migrate_sam_files_drop_parents.py":
+    for f in state["files"]:
+        if f not in state.get("skip", []):
+            state["in_sbn"].append(f)
+            state["migrate"][f] = 9 if f in state.get("wrong_flag", []) else 0
+    json.dump(state, open(path, "w"))
+'''
+
+
+def run_definition_script(tmp_path, files, in_sbn=(), migrate=None, skip=(), wrong_flag=()):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sam = tmp_path / "sam.json"
+    sam.write_text(__import__("json").dumps({
+        "files": list(files), "in_sbn": list(in_sbn), "migrate": migrate or {},
+        "skip": list(skip), "wrong_flag": list(wrong_flag),
+    }))
+    for name, body in (("samweb", FAKE_SAMWEB), ("python", FAKE_PYTHON)):
+        _fake_bin(bin_dir, name, "")
+        (bin_dir / name).write_text(body.format(python=sys.executable))
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MIRROR_DIR": str(tmp_path), "FAKE_SAM": str(sam)}
+    script = os.path.join(os.path.dirname(migration.__file__), "migrate_definition.sh")
+    work = tmp_path / "work"
+    work.mkdir()
+    result = subprocess.run(
+        ["bash", script, "d1"], env=env, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        universal_newlines=True, timeout=30,
+    )
+    calls = (tmp_path / "sam.json.calls").read_text().splitlines() if (tmp_path / "sam.json.calls").exists() else []
+    return result, calls
+
+
+FILES = [f"f{i}.root" for i in range(5)]
+
+
+def test_a_clean_definition_is_mirrored_and_its_log_passes_the_orchestrators_checks(tmp_path):
+    result, calls = run_definition_script(tmp_path, FILES)
+
+    assert result.returncode == 0, result.stdout
+    assert "Done Mirroring Dataset!!!!" in result.stdout
+    assert not any(error in result.stdout for error in migration.LOG_ERRORS)
+    assert "python migrate_sam_files_drop_parents.py" in calls and "python migrate_sam_definitions.py" in calls
+
+
+def test_the_checks_make_a_few_queries_not_one_per_file(tmp_path):
+    files = [f"f{i}.root" for i in range(450)]
+
+    result, calls = run_definition_script(tmp_path, files)
+
+    assert result.returncode == 0
+    sbn_queries = [c for c in calls if c.startswith("-e sbn list-files")]
+    assert len(sbn_queries) == 6  # 3 batches of 200, 200 and 50 files, before and after
+    assert not any("count-files" in c or "get-metadata" in c for c in calls)
+    assert len(calls) < 20
+
+
+def test_a_file_already_in_sbn_stops_it_before_the_mirror_scripts_run(tmp_path):
+    result, calls = run_definition_script(tmp_path, FILES, in_sbn=["f2.root"])
+
+    assert result.returncode == 1
+    assert "File already exists in SBN -> f2.root" in result.stdout
+    assert not any(c.startswith("python") for c in calls)
+
+
+def test_a_file_with_sbn_migrate_set_stops_it_before_the_mirror_scripts_run(tmp_path):
+    result, calls = run_definition_script(tmp_path, FILES, migrate={"f3.root": 1})
+
+    assert result.returncode == 1
+    assert "sbn.migrate is not null for file -> f3.root" in result.stdout
+    assert not any(c.startswith("python") for c in calls)
+
+
+def test_a_file_that_did_not_arrive_in_sbn_is_reported_the_way_the_orchestrator_reads(tmp_path):
+    result, _ = run_definition_script(tmp_path, FILES, skip=["f1.root"])
+
+    assert "File not mirrored:  -> f1.root" in result.stdout
+    assert "File not mirrored" in migration.LOG_ERRORS
+
+
+def test_a_file_whose_flag_is_not_zero_afterwards_is_reported_the_way_the_orchestrator_reads(tmp_path):
+    result, _ = run_definition_script(tmp_path, FILES, wrong_flag=["f4.root"])
+
+    assert "sbn.migrate field error:  -> f4.root" in result.stdout
+    assert "sbn.migrate field error" in migration.LOG_ERRORS
+
+
+def test_many_offending_files_are_counted_not_all_named(tmp_path):
+    files = [f"f{i}.root" for i in range(120)]
+
+    result, _ = run_definition_script(tmp_path, files, skip=files)
+
+    named = [line for line in result.stdout.splitlines() if line.startswith("File not mirrored:  -> f")]
+    assert len(named) == 50
+    assert "File not mirrored:  -> ... and 70 more (120 in all)" in result.stdout
