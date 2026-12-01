@@ -48,6 +48,7 @@ MODES = {
     "recovery_failed": Mode(11, 1, "recovery failed"),
     "cleanup_failed": Mode(12, 1, "cleanup failed"),
     "unconfirmed_launch": Mode(13, None, "launch not confirmed"),
+    "launch_failed": Mode(14, 1, "POMS launch failed"),
     "poms_unavailable": Mode(20, 3, "POMS unavailable"),
     "sam_error": Mode(21, 1, "SAM error"),
     "straggler_failed": Mode(22, 3, "trailing job removal failed"),

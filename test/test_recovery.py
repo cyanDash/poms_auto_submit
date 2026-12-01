@@ -458,3 +458,15 @@ def test_nothing_launched_after_the_reset_is_a_recovery_failure(tmp_path, monkey
 
     assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), session) == "recovery_submit_failed"
     assert failure_modes(caplog) == ["recovery_failed"]
+
+
+def test_a_failed_launch_after_the_reset_is_a_failed_recovery_submit_logged_once(tmp_path, monkeypatch, caplog):
+    from poms_session import LaunchFailed
+
+    session = FakeSession(progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}])
+    session.submit_next_slice = lambda: (_ for _ in ()).throw(LaunchFailed("submission 77 is LaunchFailed"))
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
+
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), session) == "recovery_submit_failed"
+    assert failure_modes(caplog) == ["launch_failed"]

@@ -20,6 +20,7 @@ no longer exits 0 behind a log line (the 11-30 pattern).
 | 11 | `recovery_failed`: `run_recovery.sh` failed for a non-SAM reason, or nothing launched after the dataset reset | first run of a streak |
 | 12 | `cleanup_failed`: an apply failure or a verification failure | first run of a streak |
 | 13 | `unconfirmed_launch`: no `jobsub_job_id` after 300 s (was 900 s, unbounded on `main`) | every time |
+| 14 | `launch_failed`: POMS marked a launch `LaunchFailed` (ADR-0026) | first run of a streak |
 | 20 | `poms_unavailable`: the progress fetch got a non-2xx, also after a recovery's dataset reset | third run in a row |
 | 21 | `sam_error`: a samweb call failed (inference, `run_recovery.sh` exit 2, 5 or 6) | first run of a streak |
 | 22 | `straggler_failed`: the straggler check or a `condor_rm` failed | third run in a row |

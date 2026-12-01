@@ -454,3 +454,74 @@ def test_a_failed_straggler_check_is_a_straggler_failure(monkeypatch, caplog):
     psc._manage_stragglers(make_cfg(), object(), dry_run=False)
 
     assert failure_modes(caplog) == ["straggler_failed"]
+
+
+# --- LaunchFailed (POMS accepted the launch, then failed it) ---
+
+from poms_session import LaunchFailed
+
+
+class ScriptedSession(RecordingSession):
+    """submit_next_slice() answers from `results`; an exception in it is raised."""
+
+    def __init__(self, results):
+        super().__init__()
+        self.results = iter(results)
+
+    def submit_next_slice(self):
+        self.calls.append(("submit_next_slice",))
+        result = next(self.results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def plan_cfg(tmp_path, last_split=0):
+    return make_cfg(cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=last_split)
+
+
+def test_submit_plan_reports_whether_it_submitted_ran_out_of_splits_or_hit_a_failed_launch(tmp_path):
+    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession(["1"]), [True]) == psc.SUBMITTED
+    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession([None]), [True]) == psc.EXHAUSTED
+    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession([LaunchFailed("77")]), [True]) == psc.LAUNCH_FAILED
+
+
+def test_a_failed_launch_is_not_counted_stops_the_plan_and_logs_a_launch_failure(tmp_path, caplog):
+    cfg = plan_cfg(tmp_path)
+    session = ScriptedSession(["1", LaunchFailed("submission 77 is LaunchFailed"), "3"])
+
+    assert psc.submit_plan(cfg, session, [True, False, False]) == psc.LAUNCH_FAILED
+
+    assert cfg["last_split"] == 1
+    assert state.read(cfg, "last_split") == 1
+    assert len([c for c in session.calls if c[0] == "submit_next_slice"]) == 2
+    assert failure_modes(caplog) == ["launch_failed"]
+
+
+def test_run_does_not_start_recovery_or_report_max_splits_after_a_failed_launch(monkeypatch, tmp_path, caplog):
+    caplog.set_level("INFO")
+    called = []
+    monkeypatch.setattr(psc.recovery, "evaluate_and_run_recovery", lambda cfg, session: called.append(1))
+
+    run_plan(monkeypatch, tmp_path, ScriptedSession([LaunchFailed("77")]), [True], last_split=4)
+
+    assert called == []
+    assert alert_events(caplog) == []
+    assert failure_modes(caplog) == ["launch_failed"]
+
+
+def test_run_test_launch_logs_a_failed_launch_instead_of_crashing(monkeypatch, caplog):
+    class Failing:
+        def __init__(self, pc, cfg):
+            pass
+
+        def submit_next_slice(self):
+            raise LaunchFailed("submission 77 is LaunchFailed")
+
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", Failing)
+
+    psc.run_test_launch(make_cfg(test_launch=True), dry_run=False)
+
+    assert any(r.levelname == "ERROR" and "LaunchFailed" in r.getMessage() for r in caplog.records)
+    assert failure_modes(caplog) == ["launch_failed"]

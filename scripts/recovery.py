@@ -68,7 +68,7 @@ def evaluate_and_run_recovery(cfg, session):
     'output_definitions_failed' | 'recovery_script_failed' |
     'no_recovery_needed' | 'recovery_plan_failed' | 'recovery_submitted' |
     'recovery_submit_failed'."""
-    from poms_auto_submit import persist_last_split, plan_next_slices, submit_plan
+    from poms_auto_submit import EXHAUSTED, SUBMITTED, persist_last_split, plan_next_slices, submit_plan
 
     stage = session.get_stage_params()
     input_dataset = stage["dataset"]
@@ -123,11 +123,14 @@ def evaluate_and_run_recovery(cfg, session):
 
     _mark_handled(cfg)
 
-    if not submit_plan(cfg, session, plan):
-        logging.error(
-            "recovery: submit_next_slice() returned None immediately after resetting cs_last_split",
-            extra={"failure": "recovery_failed", "detail": "nothing launched after the dataset reset"},
-        )
+    result = submit_plan(cfg, session, plan)
+    if result != SUBMITTED:
+        # A failed launch is already logged by submit_plan().
+        if result == EXHAUSTED:
+            logging.error(
+                "recovery: submit_next_slice() returned None immediately after resetting cs_last_split",
+                extra={"failure": "recovery_failed", "detail": "nothing launched after the dataset reset"},
+            )
         return "recovery_submit_failed"
 
     logging.info(

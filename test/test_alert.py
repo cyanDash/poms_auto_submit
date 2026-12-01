@@ -121,7 +121,7 @@ def test_a_clean_run_exits_0_and_mails_nothing(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("mode, code", [
     ("crash", 1), ("output_definitions", 10), ("recovery_failed", 11), ("cleanup_failed", 12),
-    ("unconfirmed_launch", 13), ("poms_unavailable", 20), ("sam_error", 21), ("straggler_failed", 22),
+    ("unconfirmed_launch", 13), ("launch_failed", 14), ("poms_unavailable", 20), ("sam_error", 21), ("straggler_failed", 22),
 ])
 def test_each_failure_mode_has_its_own_exit_code(monkeypatch, tmp_path, mode, code):
     alerter, _ = make_failing_alerter(tmp_path, monkeypatch)
