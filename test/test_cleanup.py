@@ -237,3 +237,68 @@ def test_a_verification_failure_is_a_cleanup_failure(tmp_path, caplog):
 def test_a_clean_cleanup_logs_no_failure(tmp_path, caplog):
     run_cleanup(make_cleanup_cfg(tmp_path), NoCallSession(), sam=duplicated_campaign())
     assert failure_modes(caplog) == []
+
+
+# --- prefetching the metadata cache every hour ---
+
+from cleanup import prefetch
+
+SamSslError = type("SAMWebSSLError", (type("SAMWebConnectionError", (Exception,), {"__module__": "samweb_client._exceptions"}),), {"__module__": "samweb_client._exceptions"})
+
+
+class ListingForbidden(FakeSam):
+    def listFiles(self, *a, **k):
+        raise AssertionError("SAM must not be asked")
+
+
+def cache_rows(cfg):
+    with open(os.path.join(cfg["cache_dir"], f"{cfg['campaign_stage_name']}_cleanup_metadata_cache.json")) as f:
+        return json.load(f)["rows"]
+
+
+def test_prefetch_caches_the_metadata_and_logs_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    cfg = make_cleanup_cfg(tmp_path)
+
+    prefetch(cfg, sam=duplicated_campaign())
+
+    assert len(cache_rows(cfg)) == 8
+    assert caplog.records == []
+
+
+def test_prefetch_does_nothing_without_do_cleanup(tmp_path):
+    cfg = make_cleanup_cfg(tmp_path)
+    cfg["do_cleanup"] = False
+
+    prefetch(cfg, sam=ListingForbidden())
+
+
+def test_prefetch_does_nothing_on_a_dry_run(tmp_path):
+    prefetch(make_cleanup_cfg(tmp_path), sam=ListingForbidden(), dry_run=True)
+
+
+def test_prefetch_does_nothing_without_recorded_definitions(tmp_path):
+    prefetch(make_cleanup_cfg(tmp_path, recorded=None), sam=ListingForbidden())
+
+
+def test_prefetch_stops_once_a_plan_exists(tmp_path):
+    cfg = make_cleanup_cfg(tmp_path)
+    state.write(cfg, "cleanup", {"plan_path": "p.json", "done": [], "finished": False})
+
+    prefetch(cfg, sam=ListingForbidden())
+
+
+def test_a_failed_prefetch_is_a_sam_error_mail_and_the_run_goes_on(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr("duplicate_cleanup.time.sleep", lambda s: None)
+    cfg = make_cleanup_cfg(tmp_path)
+    sam = duplicated_campaign()
+
+    def always_drops(names):
+        raise SamSslError("SSL error: TLS/SSL connection has been closed (EOF)")
+
+    sam.getMultipleMetadata = always_drops
+
+    prefetch(cfg, sam=sam)
+
+    assert failure_modes(caplog) == ["sam_error"]
+    assert "metadata prefetch failed" in caplog.text

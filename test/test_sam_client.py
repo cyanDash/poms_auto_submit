@@ -43,3 +43,15 @@ def test_is_sam_error_matches_samweb_client_exceptions_by_module():
 
     assert sam_client.is_sam_error(SamError("down")) is True
     assert sam_client.is_sam_error(ValueError("x")) is False
+
+
+def test_a_connection_error_is_recognised_by_class_name_through_its_parents():
+    import sam_client
+
+    Connection = type("SAMWebConnectionError", (Exception,), {})
+    Ssl = type("SAMWebSSLError", (Connection,), {})
+
+    assert sam_client.is_connection_error(Ssl("EOF")) is True
+    assert sam_client.is_connection_error(Connection("down")) is True
+    assert sam_client.is_connection_error(OSError("disk")) is False
+    assert sam_client.is_connection_error(type("HTTPError", (Exception,), {})("403")) is False
