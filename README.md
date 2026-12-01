@@ -120,8 +120,6 @@ after the first submission.
 Then open `crontab -e` and paste:
 
 ```cron
-# MAILTO applies to every line below it; leave it out of a crontab others share.
-MAILTO=<your address>
 0 4 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit && git checkout -q new-split-window && { source ./setup.sh && ./scripts/poms_auto_submit.py -c configs/<ini>; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
 0 18 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit && git checkout -q new-split-window && { source ./setup.sh && ./scripts/window_recovery.py -c configs/<ini>; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
 0 10 * * * cd /exp/sbnd/app/users/sbndpro/mcp/sdas1/campaign_progress_plotter && git checkout -q auto-run3-data && { source ./setup.sh && python scripts/window_output_plotter.py daily; } >> /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/cron.out 2>&1
@@ -144,13 +142,8 @@ MAILTO=<your address>
   is read, so a bad ini, a missing module or a start-up traceback reaches only
   stderr, and `cron.out` is where to find it. `setup.sh` prints a few lines on
   every run, and cron mails any output that is not redirected.
-- `MAILTO` does not send the script's output or log, and it is not what delivers
-  the alert mail (that is `[email] to` in the ini). It is crontab-wide: in a
-  crontab shared with other people, leave it out so their jobs' mail does not go
-  to you. Cron mails only what a
-  line prints outside the redirect, so you hear only when `cd` or `git checkout`
-  fail, or `cron.out` cannot be opened. (`>> file 2>&1` is the `/bin/sh` form
-  of bash's `&>>`.)
+- The alert mail does not depend on cron: it goes to `[email] to` in the ini.
+  (`>> file 2>&1` is the `/bin/sh` form of bash's `&>>`.)
 - Check `logs/<campaign_name>/poms_auto_submit.log` and `cron.out` daily for errors.
 - Remove both entries when the campaign is done. Production access ends at the
   end of 2026.

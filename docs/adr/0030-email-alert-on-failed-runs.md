@@ -76,5 +76,4 @@ mailbox `sdas1@fnal.gov` forwards to, so `mail` from a cron user would bounce.
 - A streak is per mode: a second, different failure of the same mode while a
   streak runs is not mailed again. A run that returns early (a failed POMS
   fetch) does not reach the other checks and so resets their streaks.
-- Exit codes reach cron only through a wrapper or `MAILTO`; the alert mail is
-  the notification.
+- Exit codes are seen only by a cron wrapper; the alert mail is the notification.
