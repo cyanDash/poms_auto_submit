@@ -36,7 +36,7 @@ Modules log a failure with `extra={"failure": mode, "detail": text}` (detail
 defaults to the exception) and never import `alert`; `Alerter` reads the
 records. A test checks that every mode named in `scripts/` is in `alert.MODES`.
 
-It also mails milestones, with the same body: the last slice submitted
+It also mails milestones, with the same body (each at most once; `milestones` in the State File remembers which; "POMS has no more splits" is not mailed once recovery has run, because every later run on the Recovery Dataset hits it again): the last slice submitted
 (`max_splits reached: N of N slices submitted`), POMS running out of splits
 early (`POMS has no more splits: ...`), a recovery submitted (`recovery
 submitted: N slice(s) against <dataset>`), and everything done. Everything is
