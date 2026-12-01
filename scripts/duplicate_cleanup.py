@@ -28,9 +28,10 @@ import sam_client
 import state
 
 # SAM refuses more than 1000 files per call ("Too many files requested (max
-# 1000)"). SAM's TLS drops came during many calls in a row, so wait between them.
+# 1000)"). A pause between calls is off: 100,000 files in 1000-file calls with
+# none took 212 s without a drop, and a drop is retried anyway.
 METADATA_BATCH_SIZE = 1000
-METADATA_PAUSE_SECONDS = 5
+METADATA_PAUSE_SECONDS = 0
 # Planning reads minutes of metadata without other output, so say how far it is.
 PROGRESS_EVERY_BATCHES = 10
 # A file's process id, parents and Dataset.Tag never change, so planning keeps

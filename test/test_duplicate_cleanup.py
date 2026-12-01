@@ -1723,7 +1723,7 @@ def test_planning_pauses_between_bulk_reads_but_not_after_the_last(monkeypatch):
     assert pauses == [5, 5]
 
 
-def test_the_defaults_stay_within_the_1000_files_per_call_sam_allows_and_wait_between_calls():
+def test_the_defaults_stay_within_the_1000_files_per_call_sam_allows_and_do_not_pause():
     assert duplicate_cleanup.METADATA_BATCH_SIZE <= 1000
-    assert duplicate_cleanup.METADATA_PAUSE_SECONDS == 5
+    assert duplicate_cleanup.METADATA_PAUSE_SECONDS == 0
     assert duplicate_cleanup.PROGRESS_EVERY_BATCHES * duplicate_cleanup.METADATA_BATCH_SIZE == 10000
