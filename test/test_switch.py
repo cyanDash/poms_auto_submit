@@ -164,3 +164,35 @@ def test_main_logs_at_info_so_milestone_events_reach_the_alerter(tmp_path, monke
     run_with_alerts(tmp_path, monkeypatch, lambda cfg, dry_run: None)
 
     assert levels == [logging.INFO]
+
+
+def test_main_returns_the_exit_code_of_the_failure_the_run_logged(tmp_path, monkeypatch):
+    import logging
+
+    sent = use_fake_smtp(monkeypatch)
+
+    def run(cfg, dry_run):
+        logging.getLogger().error("no postscript", extra={"failure": "output_definitions", "detail": "no postscript"})
+
+    assert run_with_alerts(tmp_path, monkeypatch, run) == 10
+    assert [m["Subject"] for _, _, m in sent] == ["[poms_auto_submit] test_campaign: output definitions cannot be inferred: no postscript"]
+
+
+def test_main_returns_0_when_nothing_failed_and_1_on_a_crash(tmp_path, monkeypatch):
+    use_fake_smtp(monkeypatch)
+
+    assert run_with_alerts(tmp_path, monkeypatch, lambda cfg, dry_run: None) == 0
+    assert run_with_alerts(tmp_path, monkeypatch, boom) == 1
+
+
+def test_a_skipped_run_leaves_the_failure_streaks_alone(tmp_path, monkeypatch):
+    import state
+
+    path = make_config_file(tmp_path, monkeypatch, extra=EMAIL)
+    cfg = psc.load_config(str(path))
+    state.write(cfg, "failure_streaks", {"poms_unavailable": 2})
+    state.write(cfg, "switch", False)
+    monkeypatch.setattr(sys, "argv", ["poms_auto_submit.py", "--config", str(path)])
+
+    assert psc.main() == 0
+    assert state.read(cfg, "failure_streaks") == {"poms_unavailable": 2}

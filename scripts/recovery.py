@@ -37,6 +37,16 @@ def _direct_output_names(cfg):
     return names
 
 
+class RecoveryScriptError(RuntimeError):
+    def __init__(self, returncode, stderr):
+        super().__init__(f"run_recovery.sh failed: exit {returncode}\n{stderr}")
+        self.returncode = returncode
+
+
+# run_recovery.sh exits 2, 5 and 6 when a samweb call failed.
+SAMWEB_EXIT_CODES = {2, 5, 6}
+
+
 def run_recovery_script(input_dataset, campaign_name, prestage_log, output_names):
     """Returns (ratio, threshold, dataset_name); ratio/dataset_name are None
     when not applicable. Raises RuntimeError on any other failure."""
@@ -45,7 +55,7 @@ def run_recovery_script(input_dataset, campaign_name, prestage_log, output_names
         capture_output=True, text=True, timeout=RECOVERY_SCRIPT_TIMEOUT_SECONDS,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"run_recovery.sh failed: exit {result.returncode}\n{result.stderr}")
+        raise RecoveryScriptError(result.returncode, result.stderr)
     ratio_line, threshold_line, outcome_line = result.stdout.strip().splitlines()
     ratio = None if ratio_line == "N/A" else float(ratio_line)
     threshold = float(threshold_line)
@@ -66,17 +76,23 @@ def evaluate_and_run_recovery(cfg, session):
 
     try:
         output_names = _direct_output_names(cfg)
-    except Exception:
+    except Exception as e:
         # Any SAM, POMS or import failure: nothing conclusive was learned.
-        logging.exception("recovery: no usable output definitions recorded -- will retry next run")
+        logging.exception(
+            "recovery: no usable output definitions recorded -- will retry next run",
+            extra={"failure": output_definitions.failure_mode(e)},
+        )
         return "output_definitions_failed"
 
     try:
         ratio, threshold, recovery_dataset = run_recovery_script(
             input_dataset, cfg["campaign_name"], prestage_log, output_names
         )
-    except (subprocess.SubprocessError, OSError, RuntimeError, ValueError):
-        logging.exception("recovery: run_recovery.sh failed -- will retry next run")
+    except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as e:
+        logging.exception(
+            "recovery: run_recovery.sh failed -- will retry next run",
+            extra={"failure": "sam_error" if getattr(e, "returncode", None) in SAMWEB_EXIT_CODES else "recovery_failed"},
+        )
         return "recovery_script_failed"
 
     if recovery_dataset is None:
@@ -99,13 +115,19 @@ def evaluate_and_run_recovery(cfg, session):
         # Transient POMS hiccup right after the switch; POMS's Input Dataset
         # is already the recovery one, so the ordinary next-hour run picks
         # this up normally -- not a conclusive outcome, don't mark handled.
-        logging.exception("recovery: could not fetch POMS progress after resetting input dataset")
+        logging.exception(
+            "recovery: could not fetch POMS progress after resetting input dataset",
+            extra={"failure": "poms_unavailable"},
+        )
         return "recovery_plan_failed"
 
     _mark_handled(cfg)
 
     if not submit_plan(cfg, session, plan):
-        logging.error("recovery: submit_next_slice() returned None immediately after resetting cs_last_split")
+        logging.error(
+            "recovery: submit_next_slice() returned None immediately after resetting cs_last_split",
+            extra={"failure": "recovery_failed", "detail": "nothing launched after the dataset reset"},
+        )
         return "recovery_submit_failed"
 
     logging.info(

@@ -4,7 +4,7 @@ import types
 
 import poms_auto_submit as psc
 import state
-from helpers import alert_events, make_cfg
+from helpers import alert_events, failure_modes, make_cfg
 
 
 class RecordingSession:
@@ -409,3 +409,48 @@ def test_poms_running_out_of_splits_early_raises_an_alert(monkeypatch, tmp_path,
     run_plan(monkeypatch, tmp_path, RecordingSessionNoMoreSplits(), [True, False], last_split=2)
 
     assert alert_events(caplog) == ["POMS has no more splits: 2 of 5 slices submitted"]
+
+
+def test_a_failed_progress_fetch_is_a_poms_unavailable_failure(monkeypatch, tmp_path, caplog):
+    config_path = make_config_file(tmp_path)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: RecordingSession())
+
+    def fail(cls, cfg, session, get_condor_progress=None):
+        raise RuntimeError("HTTP status: 400")
+
+    monkeypatch.setattr(psc.CampaignSnapshot, "take", classmethod(fail))
+    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"))
+
+    psc.run(cfg, dry_run=False)
+
+    assert failure_modes(caplog) == ["poms_unavailable"]
+
+
+@pytest.mark.parametrize("error, mode", [
+    (psc.output_definitions.OutputDefinitionsError("no postscript"), "output_definitions"),
+    (type("Error", (Exception,), {"__module__": "samweb_client.exceptions"})("down"), "sam_error"),
+    (KeyError("x"), "crash"),
+])
+def test_an_inference_failure_is_logged_with_its_mode(monkeypatch, tmp_path, caplog, error, mode):
+    def fail(cfg, session, sam, dry_run=False):
+        raise error
+
+    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", fail)
+    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
+    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
+
+    psc.infer_output_definitions(make_cfg(do_recovery=True), object(), dry_run=False)
+
+    assert failure_modes(caplog) == [mode]
+
+
+def test_a_failed_straggler_check_is_a_straggler_failure(monkeypatch, caplog):
+    def fail(cfg, snapshot, dry_run=False):
+        raise OSError("disk")
+
+    monkeypatch.setattr(psc.stragglers, "manage", fail)
+
+    psc._manage_stragglers(make_cfg(), object(), dry_run=False)
+
+    assert failure_modes(caplog) == ["straggler_failed"]

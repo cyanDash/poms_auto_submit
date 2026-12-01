@@ -8,7 +8,7 @@ import pytest
 
 import state
 from cleanup import run_cleanup
-from helpers import FakeSam, alert_events, duplicated_campaign, make_cfg
+from helpers import FakeSam, alert_events, failure_modes, duplicated_campaign, make_cfg
 
 DEFINITIONS = [{"name": "x_reco1_sbnd", "depth": 1}, {"name": "x_larcvreco1_sbnd", "depth": 1}]
 DUPLICATES = {"reco1_101.root", "larcv_101.root", "reco1_201.root", "larcv_201.root"}
@@ -216,3 +216,24 @@ def test_a_dry_run_or_failed_cleanup_raises_no_done_alert(tmp_path, caplog):
     run_cleanup(make_cleanup_cfg(tmp_path, recorded=[]), NoCallSession(), sam=duplicated_campaign())
 
     assert alert_events(caplog) == []
+
+
+def test_an_apply_failure_is_a_cleanup_failure(tmp_path, caplog):
+    sam = duplicated_campaign()
+    sam.fail_on_retire = {"reco1_101.root"}
+
+    assert run_cleanup(make_cleanup_cfg(tmp_path), NoCallSession(), sam=sam) is False
+    assert failure_modes(caplog) == ["cleanup_failed"]
+
+
+def test_a_verification_failure_is_a_cleanup_failure(tmp_path, caplog):
+    sam = duplicated_campaign()
+    sam.retired.add("gen_2.root")
+
+    assert run_cleanup(make_cleanup_cfg(tmp_path), NoCallSession(), sam=sam) is False
+    assert failure_modes(caplog) == ["cleanup_failed"]
+
+
+def test_a_clean_cleanup_logs_no_failure(tmp_path, caplog):
+    run_cleanup(make_cleanup_cfg(tmp_path), NoCallSession(), sam=duplicated_campaign())
+    assert failure_modes(caplog) == []

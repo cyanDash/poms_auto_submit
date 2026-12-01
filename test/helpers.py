@@ -200,3 +200,8 @@ def use_fake_smtp(monkeypatch, fail=False):
 def alert_events(caplog):
     """The alert subjects (log records carrying `extra={"alert": ...}`) in `caplog`."""
     return [r.alert for r in caplog.records if hasattr(r, "alert")]
+
+
+def failure_modes(caplog):
+    """The failure modes (log records carrying `extra={"failure": ...}`) in `caplog`."""
+    return [r.failure for r in caplog.records if hasattr(r, "failure")]
