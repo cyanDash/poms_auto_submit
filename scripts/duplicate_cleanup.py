@@ -21,17 +21,26 @@ import logging
 import os
 import re
 import sys
+import time
 from collections import defaultdict
 
 import sam_client
 import state
 
-METADATA_BATCH_SIZE = 500
+# SAM refuses more than 1000 files per call ("Too many files requested (max
+# 1000)"). SAM's TLS drops came during many calls in a row, so wait between them.
+METADATA_BATCH_SIZE = 1000
+METADATA_PAUSE_SECONDS = 5
 # Planning reads minutes of metadata without other output, so say how far it is.
-PROGRESS_EVERY_BATCHES = 20
+PROGRESS_EVERY_BATCHES = 10
 # A file's process id, parents and Dataset.Tag never change, so planning keeps
 # what it read and a later plan reads only the files that appeared since.
 METADATA_CACHE_VERSION = 1
+# SAM's TLS drop is raised at once by samweb_client, so a bulk read waits and
+# asks again: one wait per retry, so this many retries after the first try.
+METADATA_RETRY_WAITS = (5, 30)
+# Planning saves the cache this often, so a run that dies keeps what it read.
+CACHE_SAVE_EVERY_FILES = 10000
 LIVE_CHECK_BATCH_SIZE = 200
 # Files named in one failure message; the plan file lists them all.
 MAX_FILES_NAMED = 20
@@ -107,18 +116,42 @@ def _metadata_row(md):
     }
 
 
-def _fetch_metadata(sam, names, known):
+def _read_batch(sam, batch):
+    """The metadata rows of `batch`, asking again after a wait when SAM drops
+    the connection. Any other error, or the last drop, is raised."""
+    for wait in METADATA_RETRY_WAITS + (None,):
+        try:
+            return list(sam.getMultipleMetadata(batch))
+        except Exception as e:
+            if wait is None or not sam_client.is_connection_error(e):
+                raise
+            _summary(
+                logging.WARNING, "cleanup: SAM dropped the connection (%s) -- retry in %d s",
+                e, wait,
+            )
+            time.sleep(wait)
+
+
+def _fetch_metadata(sam, names, known, checkpoint=None):
     """Adds {name: {process_id, parents, tag}} to `known` for every name
-    SAM has and `known` lacks. SAM leaves out a retired file."""
+    SAM has and `known` lacks. SAM leaves out a retired file. `checkpoint()`
+    is called every CACHE_SAVE_EVERY_FILES files read."""
     batches = list(_batches(set(names) - set(known), METADATA_BATCH_SIZE))
     total = sum(len(batch) for batch in batches)
     done = 0
+    unsaved = 0
     for number, batch in enumerate(batches, start=1):
-        for md in sam.getMultipleMetadata(batch):
+        for md in _read_batch(sam, batch):
             known[md["file_name"]] = _metadata_row(md)
         done += len(batch)
+        unsaved += len(batch)
         if number % PROGRESS_EVERY_BATCHES == 0:
             _summary(logging.INFO, "cleanup: read metadata of %d of %d file(s)", done, total)
+        if checkpoint and unsaved >= CACHE_SAVE_EVERY_FILES:
+            checkpoint()
+            unsaved = 0
+        if METADATA_PAUSE_SECONDS and number < len(batches):
+            time.sleep(METADATA_PAUSE_SECONDS)
 
 
 def _is_gone(sam, name, known, gone):
@@ -155,7 +188,7 @@ def _live_names(sam, names):
     return live
 
 
-def _ancestor_chains(sam, files, depth, known, gone):
+def _ancestor_chains(sam, files, depth, known, gone, checkpoint=None):
     """({file: [first parent, its first parent, ...]}, {file: why it has no
     chain}, {file: its retired ancestor}). A chain is `depth` long, or ends
     at the retired ancestor: a parent named by a file SAM has, which SAM
@@ -165,7 +198,7 @@ def _ancestor_chains(sam, files, depth, known, gone):
     failed = {}
     retired_ancestor = {}
     for _ in range(depth):
-        _fetch_metadata(sam, current.values(), known)
+        _fetch_metadata(sam, current.values(), known, checkpoint)
         above = {}
         for f, name in current.items():
             if name not in known and name == f:
@@ -285,6 +318,10 @@ def plan_cleanup(definitions, sam, cache_path=None):
 
     listed_names = set(definition_of)
     known.update(_load_metadata_cache(cache_path, listed_names))
+
+    def checkpoint():
+        _save_metadata_cache(cache_path, known, listed_names)
+
     if known:
         _summary(logging.INFO, "cleanup: metadata of %d of %d file(s) came from the cache", len(known), len(listed_names))
     try:
@@ -295,7 +332,7 @@ def plan_cleanup(definitions, sam, cache_path=None):
         under = defaultdict(list)
         orphans = defaultdict(list)
         for d in reversed(ordered):
-            chains, failed, retired_ancestor = _ancestor_chains(sam, listed[d["name"]], d["depth"], known, gone)
+            chains, failed, retired_ancestor = _ancestor_chains(sam, listed[d["name"]], d["depth"], known, gone, checkpoint)
             for f in listed[d["name"]]:
                 reason = failed.get(f) or _depth_fault(chains[f], d["depth"], definition_of.get, depth_of, ungrouped)
                 if not reason and f in retired_ancestor:

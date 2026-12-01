@@ -29,6 +29,14 @@ def is_sam_error(error):
     return type(error).__module__.startswith("samweb_client")
 
 
+def is_connection_error(error):
+    """Whether `error` is samweb_client's SAMWebConnectionError or a subclass
+    of it (SAMWebSSLError is one): the connection dropped, so the same call
+    may work again. samweb_client retries a timeout or refused connection
+    itself but raises an SSL drop at once. Matched by class name."""
+    return any(c.__name__ == "SAMWebConnectionError" for c in type(error).__mro__)
+
+
 def get_sam_client(experiment, sam=None):
     """`sam` when one is given, else the real client for `experiment`."""
     return sam if sam is not None else _LazySamClient(experiment)

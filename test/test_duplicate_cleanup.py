@@ -11,6 +11,11 @@ import state
 from duplicate_cleanup import clean_definitions, plan_cleanup, verify_plan
 from helpers import FakeSam, duplicated_campaign
 
+@pytest.fixture(autouse=True)
+def no_pause_between_sam_calls(monkeypatch):
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", lambda seconds: None)
+
+
 RECO1 = {"name": "x_reco1_sbnd", "depth": 1}
 LARCV = {"name": "x_larcvreco1_sbnd", "depth": 1}
 CAF = {"name": "x_caf_sbnd", "depth": 2}
@@ -1212,8 +1217,9 @@ def test_dry_run_does_not_verify(tmp_path):
 DETAIL_LOGGER = logging.getLogger("duplicate_cleanup.detail")
 
 
-def test_per_file_lines_go_to_the_cleanup_log_and_not_the_main_log(tmp_path, caplog):
+def test_per_file_lines_go_to_the_cleanup_log_and_not_the_main_log(monkeypatch, tmp_path, caplog):
     caplog.set_level("INFO")
+    monkeypatch.setattr(duplicate_cleanup, "PROGRESS_EVERY_BATCHES", 20)
     sam = duplicated_campaign()
     sam.add_child_outside("larcv_101.root", "other_campaign.root")
 
@@ -1476,8 +1482,9 @@ def test_planning_logs_each_definition_listed_and_the_metadata_read_so_far(monke
     assert "cleanup: read metadata of 4 of 4 file(s)" in lines
 
 
-def test_planning_logs_nothing_per_batch_when_there_is_less_than_a_progress_step(caplog):
+def test_planning_logs_nothing_per_batch_when_there_is_less_than_a_progress_step(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
+    monkeypatch.setattr(duplicate_cleanup, "PROGRESS_EVERY_BATCHES", 20)
 
     plan_cleanup([RECO1], duplicated_campaign())
 
@@ -1579,3 +1586,144 @@ def test_clean_definitions_caches_in_the_stage_cache_directory(tmp_path):
     clean_definitions(make_cfg(tmp_path), [RECO1, LARCV], duplicated_campaign(), dry_run=True)
 
     assert (tmp_path / "my_stage_cleanup_metadata_cache.json").exists()
+
+
+# --- retrying a dropped SAM connection, and saving the cache as it goes ---
+
+SamConnectionError = type("SAMWebConnectionError", (Exception,), {})
+SamSslError = type("SAMWebSSLError", (SamConnectionError,), {})
+
+
+def drop_connection_on(sam, call_numbers):
+    """Makes the given (1-based) getMultipleMetadata calls fail like SAM's
+    TLS drop."""
+    real = sam.getMultipleMetadata
+    calls = []
+
+    def flaky(names):
+        calls.append(list(names))
+        if len(calls) in call_numbers:
+            raise SamSslError("SSL error: TLS/SSL connection has been closed (EOF)")
+        return real(names)
+
+    sam.getMultipleMetadata = flaky
+    return calls
+
+
+def test_a_dropped_connection_is_retried_after_a_wait_and_the_plan_is_unchanged(monkeypatch):
+    waits = []
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", waits.append)
+    expected = plan_cleanup([RECO1, LARCV], duplicated_campaign())
+    sam = duplicated_campaign()
+    calls = drop_connection_on(sam, {2})
+
+    plan = plan_cleanup([RECO1, LARCV], sam)
+
+    assert plan == expected
+    assert waits == [duplicate_cleanup.METADATA_RETRY_WAITS[0]]
+    assert calls[1] == calls[2]  # the same batch, read again
+
+
+def test_a_connection_that_keeps_dropping_fails_after_the_last_attempt(monkeypatch):
+    waits = []
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", waits.append)
+    sam = duplicated_campaign()
+    calls = drop_connection_on(sam, {1, 2, 3, 4, 5, 6})
+
+    with pytest.raises(SamSslError):
+        plan_cleanup([RECO1, LARCV], sam)
+
+    assert len(calls) == len(duplicate_cleanup.METADATA_RETRY_WAITS) + 1
+    assert waits == list(duplicate_cleanup.METADATA_RETRY_WAITS)
+
+
+def test_an_error_that_is_not_a_dropped_connection_is_not_retried(monkeypatch):
+    waits = []
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", waits.append)
+    sam = duplicated_campaign()
+    sam.getMultipleMetadata = lambda names: (_ for _ in ()).throw(PermissionError("403 Forbidden"))
+
+    with pytest.raises(PermissionError):
+        plan_cleanup([RECO1, LARCV], sam)
+
+    assert waits == []
+
+
+def test_each_retry_is_logged_as_a_warning(monkeypatch, caplog):
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", lambda s: None)
+    sam = duplicated_campaign()
+    drop_connection_on(sam, {1})
+
+    with caplog.at_level(logging.WARNING):
+        plan_cleanup([RECO1, LARCV], sam)
+
+    retries = [r for r in caplog.records if "retry" in r.getMessage()]
+    assert len(retries) == 1 and retries[0].levelno == logging.WARNING
+
+
+def test_verification_retries_a_dropped_connection_too(monkeypatch):
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", lambda s: None)
+    sam = duplicated_campaign()
+    plan = plan_cleanup([RECO1, LARCV], sam)
+    for entry in plan["definitions"]:
+        sam.retired.update(row["file"] for row in entry["retire"])
+    drop_connection_on(sam, {1})
+
+    assert verify_plan(plan, sam) == {}
+
+
+def test_the_cache_is_saved_every_so_many_files_not_only_when_planning_ends(monkeypatch, tmp_path):
+    monkeypatch.setattr(duplicate_cleanup, "METADATA_BATCH_SIZE", 1)
+    monkeypatch.setattr(duplicate_cleanup, "CACHE_SAVE_EVERY_FILES", 2)
+    sam = FakeSam()
+    for i in range(5):
+        sam.add("x_reco1_sbnd", f"reco1_{i}.root", f"gen_{i}.root", i)
+    saved_rows = []
+    real_save = duplicate_cleanup._save_metadata_cache
+
+    def recording_save(path, known, live):
+        real_save(path, known, live)
+        with open(path) as f:
+            saved_rows.append(len(json.load(f)["rows"]))
+
+    monkeypatch.setattr(duplicate_cleanup, "_save_metadata_cache", recording_save)
+
+    plan_cleanup([RECO1], sam, cache_path=cache_path(tmp_path))
+
+    assert saved_rows == [2, 4, 5]  # after the 2nd and 4th file, then when planning ends
+
+
+def test_the_checkpoints_alone_leave_the_cache_a_killed_run_would_keep(monkeypatch, tmp_path):
+    monkeypatch.setattr(duplicate_cleanup, "METADATA_BATCH_SIZE", 1)
+    monkeypatch.setattr(duplicate_cleanup, "CACHE_SAVE_EVERY_FILES", 2)
+    sam = FakeSam()
+    for i in range(5):
+        sam.add("x_reco1_sbnd", f"reco1_{i}.root", f"gen_{i}.root", i)
+    during_planning = []
+    # The final save, in the finally block, is the one a SIGKILL skips.
+    monkeypatch.setattr(duplicate_cleanup, "_save_metadata_cache", lambda path, known, live: during_planning.append(len(known)))
+
+    plan_cleanup([RECO1], sam, cache_path=cache_path(tmp_path))
+
+    assert during_planning[:-1] == [2, 4]
+
+
+def test_planning_pauses_between_bulk_reads_but_not_after_the_last(monkeypatch):
+    monkeypatch.setattr(duplicate_cleanup, "METADATA_BATCH_SIZE", 2)
+    monkeypatch.setattr(duplicate_cleanup, "METADATA_PAUSE_SECONDS", 5)
+    pauses = []
+    monkeypatch.setattr(duplicate_cleanup.time, "sleep", pauses.append)
+    sam = FakeSam()
+    for i in range(5):
+        sam.add("x_reco1_sbnd", f"reco1_{i}.root", f"gen_{i}.root", i)
+
+    plan_cleanup([RECO1], sam)
+
+    assert sam.batch_sizes == [2, 2, 1]
+    assert pauses == [5, 5]
+
+
+def test_the_defaults_stay_within_the_1000_files_per_call_sam_allows_and_wait_between_calls():
+    assert duplicate_cleanup.METADATA_BATCH_SIZE <= 1000
+    assert duplicate_cleanup.METADATA_PAUSE_SECONDS == 5
+    assert duplicate_cleanup.PROGRESS_EVERY_BATCHES * duplicate_cleanup.METADATA_BATCH_SIZE == 10000
