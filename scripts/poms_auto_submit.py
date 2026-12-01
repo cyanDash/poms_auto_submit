@@ -63,6 +63,8 @@ def load_config(path):
     # file holds a value the ini's is ignored.
     cfg["switch"] = state.read(cfg, "switch", parser.getboolean("decision", "switch", fallback=True))
     cfg["last_split"] = state.read(cfg, "last_split", parser.getint("decision", "last_split", fallback=0))
+    # Recovery sets it from the Recovery Dataset's size; see recovery._set_max_splits().
+    cfg["max_splits"] = state.read(cfg, "max_splits", cfg["max_splits"])
     cfg["alert"] = alert.Alerter(parser, cfg)
     return cfg
 

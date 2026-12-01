@@ -86,3 +86,11 @@ def test_real_submission_increments_and_persists_last_split(tmp_path, monkeypatc
 
     assert cfg["last_split"] == 2
     assert state.read(cfg, "last_split", None) == 2
+
+
+def test_max_splits_in_the_state_file_wins_over_the_ini(tmp_path, monkeypatch):
+    cfg = load(tmp_path, monkeypatch)
+    assert cfg["max_splits"] == 5
+    state.write(cfg, "max_splits", 1)
+
+    assert load(tmp_path, monkeypatch)["max_splits"] == 1
