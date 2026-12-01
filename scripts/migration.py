@@ -106,7 +106,8 @@ def _session(definition):
 
 
 def _log_path(cfg, definition):
-    return os.path.join(cfg["cache_dir"], "migration", f"{definition}.log")
+    # Absolute: the job starts over ssh in the remote home, not in the repo.
+    return os.path.abspath(os.path.join(cfg["cache_dir"], "migration", f"{definition}.log"))
 
 
 def _owner(record):

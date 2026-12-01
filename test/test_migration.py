@@ -34,6 +34,7 @@ class FakeSsh:
         self.down_for = down_for  # every host fails this many attempts first
         self.no_token = set()
         self.launches = []
+        self.logs = []
         self.attempts = []
         self.screens = {}
 
@@ -54,6 +55,7 @@ class FakeSsh:
         assert words[:2] == ["screen", "-dmS"]
         session, definition, log = words[2], words[5], words[6]
         self.launches.append((definition, host))
+        self.logs.append(log)
         self.screens.setdefault(host, set()).add(session)
         if self.claim:
             os.symlink(host, f"{log}.claim")
@@ -616,3 +618,18 @@ def test_migration_without_cleanup_is_a_migration_failure(tmp_path, caplog):
 
     assert CampaignSnapshot(cfg, [{"submission_id": 1}], lambda *a: None).migration_ready() is False
     assert failure_modes(caplog) == ["migration_failed"]
+
+
+def test_the_job_gets_an_absolute_log_path_when_cache_dir_is_relative(tmp_path, monkeypatch):
+    # The job starts over ssh in the remote home directory, where a path
+    # relative to the repo does not exist (the 2026-12-01 launches died on it).
+    monkeypatch.chdir(tmp_path)
+    cfg = make_migration_cfg(tmp_path)
+    cfg["cache_dir"] = "configs/../logs/my_stage"
+    ssh = FakeSsh()
+
+    advance(cfg, ssh)
+
+    assert ssh.logs and all(os.path.isabs(log) for log in ssh.logs)
+    assert all(log.startswith(str(tmp_path / "logs" / "my_stage" / "migration")) for log in ssh.logs)
+    assert all(os.path.isabs(r["log"]) for r in records(cfg).values())
