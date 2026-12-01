@@ -19,6 +19,7 @@ scripts/
   sam/       sam_client.py, output_definitions.py
   recovery/  recovery.py, run_recovery.sh
   cleanup/   cleanup.py, duplicate_cleanup.py
+  migration/ migration.py, run_migration_job.sh, migration_cron_probe.sh, MIRROR_SCRIPTS/  (branch sbn-migration)
 ```
 
 Files were moved with `git mv`. Modules still import each other by plain name

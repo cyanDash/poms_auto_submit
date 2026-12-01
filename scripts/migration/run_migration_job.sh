@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs one Output Definition's SBN migration on this GPVM, inside the screen
-# session scripts/migration.py starts. See docs/adr/0027.
+# session scripts/migration/migration.py starts. See docs/adr/0027.
 # Usage: run_migration_job.sh <definition> <log_file>
 
 definition="$1"

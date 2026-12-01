@@ -86,7 +86,7 @@ do_cleanup = 0
 
 ; when true, mirror every output definition from SBND SAM to SBN SAM after
 ; cleanup, one per GPVM (sbndgpvm01-07), then turn the campaign off. Needs
-; do_cleanup = 1. Run scripts/migration_cron_probe.sh from cron first.
+; do_cleanup = 1. Run scripts/migration/migration_cron_probe.sh from cron first.
 do_migration = 0
 ```
 
@@ -123,7 +123,7 @@ The cron must run on sbndgpvm01: SSH works because
 another host, add that host's cron principal first.
 
 ```cron
-<min> <hour> <day> <month> * /bin/bash /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/scripts/migration_cron_probe.sh
+<min> <hour> <day> <month> * /bin/bash /exp/sbnd/app/users/sbndpro/mcp/sdas1/poms_auto_submit/scripts/migration/migration_cron_probe.sh
 ```
 
 ## Cleanup
