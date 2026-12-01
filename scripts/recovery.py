@@ -102,16 +102,17 @@ _MEMORY = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(GB|MB)\s*$", re.IGNORECASE)
 
 def _raise_memory(session, stage):
     """The retried inputs failed once, so give the recovery slice ceil(1.5 x) the
-    stage's `-Osubmit.memory=`. Left alone when the stage has none, it is not
-    `<number>GB|MB`, or the result would not differ."""
+    stage's `-Osubmit.memory=`, with x in GB (MB / 1024) and the result in whole
+    GB. Left alone when the stage has none, it is not `<number>GB|MB`, or it is 0."""
     current = next((v for k, v in stage.get("param_overrides") or [] if k == MEMORY_KEY), None)
     match = _MEMORY.match(current or "")
     if not match:
         logging.info("recovery: no readable %s in the stage -- memory stays %r", MEMORY_KEY, current)
         return
-    raised = f"{math.ceil(float(match.group(1)) * MEMORY_FACTOR)}{match.group(2).upper()}"
-    if raised == current:
+    gigabytes = float(match.group(1)) / (1024 if match.group(2).upper() == "MB" else 1)
+    if gigabytes <= 0:
         return
+    raised = f"{math.ceil(gigabytes * MEMORY_FACTOR)}GB"
     logging.info("recovery: memory %s -> %s for the recovery slice", current, raised)
     session.update_stage_params({MEMORY_KEY: raised})
 
