@@ -9,9 +9,9 @@ outputs). Recovery launched them with the same `-Osubmit.memory=` as before.
 ## Decision
 
 After it points the stage at the Recovery Dataset and before it launches,
-recovery sets the stage's `-Osubmit.memory=` to `int(1.5 x)` in the same unit
-(`3GB` becomes `4GB`, `2000MB` becomes `3000MB`). It leaves the value alone when
-the stage has none, it is not `<number>GB|MB`, or the result is the same (`1GB`).
+recovery sets the stage's `-Osubmit.memory=` to `ceil(1.5 x)` in the same unit
+(`3GB` becomes `5GB`, `2GB` becomes `3GB`, `2501MB` becomes `3752MB`). It leaves the value alone when
+the stage has none, it is not `<number>GB|MB`, or the result is the same (`0GB`).
 The raised value stays on the stage; recovery runs once.
 
 ## Consequences

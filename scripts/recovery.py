@@ -5,6 +5,7 @@ campaign_snapshot.py's CampaignSnapshot.recovery_ready(), which reads is_handled
 """
 
 import logging
+import math
 import os
 import re
 import subprocess
@@ -100,7 +101,7 @@ _MEMORY = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(GB|MB)\s*$", re.IGNORECASE)
 
 
 def _raise_memory(session, stage):
-    """The retried inputs failed once, so give the recovery slice int(1.5 x) the
+    """The retried inputs failed once, so give the recovery slice ceil(1.5 x) the
     stage's `-Osubmit.memory=`. Left alone when the stage has none, it is not
     `<number>GB|MB`, or the result would not differ."""
     current = next((v for k, v in stage.get("param_overrides") or [] if k == MEMORY_KEY), None)
@@ -108,7 +109,7 @@ def _raise_memory(session, stage):
     if not match:
         logging.info("recovery: no readable %s in the stage -- memory stays %r", MEMORY_KEY, current)
         return
-    raised = f"{int(float(match.group(1)) * MEMORY_FACTOR)}{match.group(2).upper()}"
+    raised = f"{math.ceil(float(match.group(1)) * MEMORY_FACTOR)}{match.group(2).upper()}"
     if raised == current:
         return
     logging.info("recovery: memory %s -> %s for the recovery slice", current, raised)
