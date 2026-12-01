@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 
+import alert
 import cleanup
 import output_definitions
 import recovery
@@ -62,6 +63,7 @@ def load_config(path):
     # file holds a value the ini's is ignored.
     cfg["switch"] = state.read(cfg, "switch", parser.getboolean("decision", "switch", fallback=True))
     cfg["last_split"] = state.read(cfg, "last_split", parser.getint("decision", "last_split", fallback=0))
+    cfg["alert"] = alert.Alerter(parser, cfg)
     return cfg
 
 
@@ -217,11 +219,13 @@ def main():
         handlers=handlers,
     )
 
+    cfg["alert"].activate(args.dry_run)
     logging.info("===== poms_auto_submit run start =====")
     try:
         if cfg["test_launch"]:
             try:
-                run_test_launch(cfg, args.dry_run)
+                with cfg["alert"].guard("test launch"):
+                    run_test_launch(cfg, args.dry_run)
             except Exception:
                 logging.exception("test launch failed")
                 return 1
@@ -237,7 +241,8 @@ def main():
             return 0
 
         try:
-            run(cfg, args.dry_run)
+            with cfg["alert"].guard("run"):
+                run(cfg, args.dry_run)
         except Exception:
             logging.exception("poms_auto_submit run failed")
             return 1
