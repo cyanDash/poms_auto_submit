@@ -29,6 +29,9 @@ import state
 METADATA_BATCH_SIZE = 500
 # Planning reads minutes of metadata without other output, so say how far it is.
 PROGRESS_EVERY_BATCHES = 20
+# A file's process id, parents and Dataset.Tag never change, so planning keeps
+# what it read and a later plan reads only the files that appeared since.
+METADATA_CACHE_VERSION = 1
 LIVE_CHECK_BATCH_SIZE = 200
 # Files named in one failure message; the plan file lists them all.
 MAX_FILES_NAMED = 20
@@ -236,7 +239,7 @@ def _kept_files(group, known, definition_of, covered):
     return kept, kept_pid, rescued
 
 
-def plan_cleanup(definitions, sam):
+def plan_cleanup(definitions, sam, cache_path=None):
     """The cleanup plan for `definitions` ([{name, depth}]), read from `sam`
     (listFiles, getMultipleMetadata, getMetadata, getFileLineage); nothing
     is changed.
@@ -246,7 +249,9 @@ def plan_cleanup(definitions, sam):
     under a file that is not kept, or that is already retired, is retired
     with it. A file is retired only when another live file stays in its
     definition: a definition the kept worker lacks keeps one file from the
-    next-best worker, and the input is marked `mixed_workers`.
+    next-best worker, and the input is marked `mixed_workers`. With a
+    `cache_path`, the metadata of the listed files is kept there and a later
+    plan reads only the files that are not in it.
 
     Returns {"definitions": [...], "inputs": {...}, "fallback_used": bool}.
     "definitions" is in cleaning order (deepest first, then youngest tier
@@ -278,120 +283,127 @@ def plan_cleanup(definitions, sam):
         }
         definition_of.update({f: d["name"] for f in listed[d["name"]]})
 
-    # Shallowest first, so a file's ancestors are grouped before it is.
-    ungrouped = set()
-    input_of = {}
-    by_input = defaultdict(list)
-    under = defaultdict(list)
-    orphans = defaultdict(list)
-    for d in reversed(ordered):
-        chains, failed, retired_ancestor = _ancestor_chains(sam, listed[d["name"]], d["depth"], known, gone)
-        for f in listed[d["name"]]:
-            reason = failed.get(f) or _depth_fault(chains[f], d["depth"], definition_of.get, depth_of, ungrouped)
-            if not reason and f in retired_ancestor:
-                tier = d["depth"] - len(chains[f])
-                if tier not in depth_of.values():
-                    reason = (
-                        f"its ancestor {retired_ancestor[f]} is not in SAM and is at "
-                        f"no cleaned definition's depth ({tier})"
-                    )
-            if reason:
-                ungrouped.add(f)
-                report[d["name"]]["ungrouped"].append({"file": f, "reason": reason})
-                continue
-            input_of[f] = _input_key(chains[f][-1])
-            parent = next((a for a in chains[f][:-1] if a in definition_of), None)
-            if parent is not None:
-                under[parent].append(f)
-            elif f in retired_ancestor:
-                orphans[input_of[f]].append((f, _retired_ancestor_reason(chains[f])))
-            else:
-                by_input[input_of[f]].append(f)
-
-    covers = {}
-
-    def covered(f):
-        if f not in covers:
-            covers[f] = {definition_of[f]}.union(*(covered(child) for child in under[f]))
-        return covers[f]
-
-    inputs = {}
-    candidates = defaultdict(list)
-
-    def retire_with_descendants(f, reason):
-        row = {"file": f, "input": input_of[f], "process_id": known[f]["process_id"]}
-        candidates[definition_of[f]].append({**row, "reason": reason} if reason else row)
-        for child in under[f]:
-            retire_with_descendants(child, f"parent {f} is retired")
-
-    for key in sorted(set(by_input) | set(orphans)):
-        plan_input = {
-            "kept_process_id": None, "fallback": False, "mixed_workers": False,
-            "kept": {}, "retired": {}, "skipped": {},
-        }
-        inputs[key] = plan_input
-        for f, reason in orphans[key]:
-            retire_with_descendants(f, reason)
-        groups = [(None, by_input[key])] if by_input[key] else []
-        while groups:
-            parent, group = groups.pop()
-            kept, kept_pid, rescued = _kept_files(group, known, definition_of, covered)
-            for definition, pid in rescued.items():
-                plan_input["mixed_workers"] = True
-                pids = plan_input.setdefault("rescued_from", {}).setdefault(definition, [])
-                if pid not in pids:
-                    pids.append(pid)
-                _DETAIL.info(
-                    "cleanup: input %s is mixed: kept process id %s has no file in %s, kept one from process id %s",
-                    key, kept_pid, definition, pid,
-                )
-            if parent is None:
-                plan_input["kept_process_id"] = kept_pid
-                reason = None
-            elif kept_pid is None:
-                reason = f"under {parent}, first file by name kept"
-            else:
-                reason = f"under {parent}, kept process id {kept_pid}"
-            plan_input["fallback"] = plan_input["fallback"] or kept_pid is None
-            for f in sorted(group):
-                if f in kept:
-                    plan_input["kept"].setdefault(definition_of[f], []).append(f)
-                    report[definition_of[f]]["totals"]["kept"] += 1
-                    if under[f]:
-                        groups.append((f, under[f]))
+    listed_names = set(definition_of)
+    known.update(_load_metadata_cache(cache_path, listed_names))
+    if known:
+        _summary(logging.INFO, "cleanup: metadata of %d of %d file(s) came from the cache", len(known), len(listed_names))
+    try:
+        # Shallowest first, so a file's ancestors are grouped before it is.
+        ungrouped = set()
+        input_of = {}
+        by_input = defaultdict(list)
+        under = defaultdict(list)
+        orphans = defaultdict(list)
+        for d in reversed(ordered):
+            chains, failed, retired_ancestor = _ancestor_chains(sam, listed[d["name"]], d["depth"], known, gone)
+            for f in listed[d["name"]]:
+                reason = failed.get(f) or _depth_fault(chains[f], d["depth"], definition_of.get, depth_of, ungrouped)
+                if not reason and f in retired_ancestor:
+                    tier = d["depth"] - len(chains[f])
+                    if tier not in depth_of.values():
+                        reason = (
+                            f"its ancestor {retired_ancestor[f]} is not in SAM and is at "
+                            f"no cleaned definition's depth ({tier})"
+                        )
+                if reason:
+                    ungrouped.add(f)
+                    report[d["name"]]["ungrouped"].append({"file": f, "reason": reason})
+                    continue
+                input_of[f] = _input_key(chains[f][-1])
+                parent = next((a for a in chains[f][:-1] if a in definition_of), None)
+                if parent is not None:
+                    under[parent].append(f)
+                elif f in retired_ancestor:
+                    orphans[input_of[f]].append((f, _retired_ancestor_reason(chains[f])))
                 else:
-                    retire_with_descendants(f, reason)
-        plan_input["kept"] = {name: sorted(files) for name, files in sorted(plan_input["kept"].items())}
+                    by_input[input_of[f]].append(f)
 
-    # Deepest first, so a file's children are settled before the file is.
-    retiring = set()
-    for d in ordered:
-        entry = report[d["name"]]
-        rows = sorted(candidates[d["name"]], key=lambda row: (row["input"], row["file"]))
-        children = {row["file"]: _children(sam, row["file"]) for row in rows}
-        # A retired child does not hold its parent back.
-        live = _live_names(sam, {c for cs in children.values() for c in cs if c not in retiring})
-        for row in rows:
-            f, key = row["file"], row["input"]
-            blocking = sorted(c for c in children[f] if c in live)
-            if blocking:
-                reason = "has children that are not being retired: " + ", ".join(blocking)
-                entry["skipped"].append({**row, "reason": reason})
-                inputs[key]["skipped"].setdefault(d["name"], []).append({"file": f, "reason": reason})
-            else:
-                retiring.add(f)
-                entry["retire"].append(row)
-                inputs[key]["retired"].setdefault(d["name"], []).append(f)
-        entry["totals"].update(
-            retired=len(entry["retire"]), skipped=len(entry["skipped"]),
-            ungrouped=len(entry["ungrouped"]),
-        )
+        covers = {}
 
-    return {
-        "definitions": [report[d["name"]] for d in ordered],
-        "inputs": inputs,
-        "fallback_used": any(i["fallback"] for i in inputs.values()),
-    }
+        def covered(f):
+            if f not in covers:
+                covers[f] = {definition_of[f]}.union(*(covered(child) for child in under[f]))
+            return covers[f]
+
+        inputs = {}
+        candidates = defaultdict(list)
+
+        def retire_with_descendants(f, reason):
+            row = {"file": f, "input": input_of[f], "process_id": known[f]["process_id"]}
+            candidates[definition_of[f]].append({**row, "reason": reason} if reason else row)
+            for child in under[f]:
+                retire_with_descendants(child, f"parent {f} is retired")
+
+        for key in sorted(set(by_input) | set(orphans)):
+            plan_input = {
+                "kept_process_id": None, "fallback": False, "mixed_workers": False,
+                "kept": {}, "retired": {}, "skipped": {},
+            }
+            inputs[key] = plan_input
+            for f, reason in orphans[key]:
+                retire_with_descendants(f, reason)
+            groups = [(None, by_input[key])] if by_input[key] else []
+            while groups:
+                parent, group = groups.pop()
+                kept, kept_pid, rescued = _kept_files(group, known, definition_of, covered)
+                for definition, pid in rescued.items():
+                    plan_input["mixed_workers"] = True
+                    pids = plan_input.setdefault("rescued_from", {}).setdefault(definition, [])
+                    if pid not in pids:
+                        pids.append(pid)
+                    _DETAIL.info(
+                        "cleanup: input %s is mixed: kept process id %s has no file in %s, kept one from process id %s",
+                        key, kept_pid, definition, pid,
+                    )
+                if parent is None:
+                    plan_input["kept_process_id"] = kept_pid
+                    reason = None
+                elif kept_pid is None:
+                    reason = f"under {parent}, first file by name kept"
+                else:
+                    reason = f"under {parent}, kept process id {kept_pid}"
+                plan_input["fallback"] = plan_input["fallback"] or kept_pid is None
+                for f in sorted(group):
+                    if f in kept:
+                        plan_input["kept"].setdefault(definition_of[f], []).append(f)
+                        report[definition_of[f]]["totals"]["kept"] += 1
+                        if under[f]:
+                            groups.append((f, under[f]))
+                    else:
+                        retire_with_descendants(f, reason)
+            plan_input["kept"] = {name: sorted(files) for name, files in sorted(plan_input["kept"].items())}
+
+        # Deepest first, so a file's children are settled before the file is.
+        retiring = set()
+        for d in ordered:
+            entry = report[d["name"]]
+            rows = sorted(candidates[d["name"]], key=lambda row: (row["input"], row["file"]))
+            children = {row["file"]: _children(sam, row["file"]) for row in rows}
+            # A retired child does not hold its parent back.
+            live = _live_names(sam, {c for cs in children.values() for c in cs if c not in retiring})
+            for row in rows:
+                f, key = row["file"], row["input"]
+                blocking = sorted(c for c in children[f] if c in live)
+                if blocking:
+                    reason = "has children that are not being retired: " + ", ".join(blocking)
+                    entry["skipped"].append({**row, "reason": reason})
+                    inputs[key]["skipped"].setdefault(d["name"], []).append({"file": f, "reason": reason})
+                else:
+                    retiring.add(f)
+                    entry["retire"].append(row)
+                    inputs[key]["retired"].setdefault(d["name"], []).append(f)
+            entry["totals"].update(
+                retired=len(entry["retire"]), skipped=len(entry["skipped"]),
+                ungrouped=len(entry["ungrouped"]),
+            )
+
+        return {
+            "definitions": [report[d["name"]] for d in ordered],
+            "inputs": inputs,
+            "fallback_used": any(i["fallback"] for i in inputs.values()),
+        }
+    finally:
+        _save_metadata_cache(cache_path, known, listed_names)
 
 
 def _plan_path(cfg):
@@ -399,6 +411,37 @@ def _plan_path(cfg):
     state_name = os.path.splitext(os.path.basename(cfg["state_file"]))[0]
     ini_name = state_name[len("state_"):] if state_name.startswith("state_") else state_name
     return os.path.join(cfg["cache_dir"], f"cleanup_plan_{ini_name}.json")
+
+
+def _metadata_cache_path(cfg):
+    return os.path.join(cfg["cache_dir"], f"{cfg['campaign_stage_name']}_cleanup_metadata_cache.json")
+
+
+def _load_metadata_cache(path, live):
+    """The cached {name: row} for the names in `live`; {} when there is no
+    cache, it cannot be read or it is another version. A file that is no longer
+    live drops out, so a retired file is never read as present."""
+    if not path:
+        return {}
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        rows = data["rows"]
+        if data["version"] != METADATA_CACHE_VERSION or not isinstance(rows, dict):
+            return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {name: row for name, row in rows.items() if name in live}
+
+
+def _save_metadata_cache(path, known, live):
+    if not path:
+        return
+    rows = {name: row for name, row in known.items() if name in live}
+    try:
+        _write_atomically(path, json.dumps({"version": METADATA_CACHE_VERSION, "rows": rows}, separators=(",", ":")))
+    except OSError:
+        logging.warning("cleanup: could not write the metadata cache %s", path, exc_info=True)
 
 
 def _write_atomically(path, text):
@@ -684,7 +727,7 @@ def _clean(cfg, definitions, sam, dry_run, result):
         plan, path = _load_unfinished_plan(cfg, definitions)
         resumed = plan is not None
         if not resumed:
-            plan = plan_cleanup(definitions, sam)
+            plan = plan_cleanup(definitions, sam, cache_path=_metadata_cache_path(cfg))
             path = _write_plan(cfg, plan)
             _summary(logging.INFO, "cleanup: plan written to %s", path)
         result["plan_path"] = path

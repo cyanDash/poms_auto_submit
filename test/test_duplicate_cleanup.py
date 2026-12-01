@@ -693,7 +693,8 @@ def test_plan_file_is_named_after_the_ini_and_reads_back(tmp_path):
     with open(result["plan_path"]) as f:
         assert json.load(f) == plan_cleanup([RECO1], sam)
     assert sorted(p.name for p in (tmp_path / "campaign").iterdir()) == [
-        "cleanup_plan_my_stage.json", "my_stage_cleanup.log", "x_reco1_sbnd_retired_files.txt",
+        "cleanup_plan_my_stage.json", "my_stage_cleanup.log", "my_stage_cleanup_metadata_cache.json",
+        "x_reco1_sbnd_retired_files.txt",
     ]
 
 
@@ -1286,7 +1287,7 @@ def test_command_line_dry_run_writes_the_plan_in_the_working_directory(tmp_path,
         assert json.load(f) == plan_cleanup([RECO1, LARCV], duplicated_campaign())
     assert sam.retire_calls == []
     assert sorted(os.listdir(tmp_path)) == [
-        "cleanup_plan_duplicate_cleanup.json", "duplicate_cleanup_cleanup.log",
+        "cleanup_plan_duplicate_cleanup.json", "duplicate_cleanup_cleanup.log", "duplicate_cleanup_cleanup_metadata_cache.json",
         "x_larcvreco1_sbnd_retired_files.txt", "x_reco1_sbnd_retired_files.txt",
     ]
 
@@ -1481,3 +1482,100 @@ def test_planning_logs_nothing_per_batch_when_there_is_less_than_a_progress_step
     plan_cleanup([RECO1], duplicated_campaign())
 
     assert not any("read metadata of" in r.getMessage() for r in caplog.records)
+
+
+# --- the metadata cache ---
+
+def cache_path(tmp_path):
+    return str(tmp_path / "metadata_cache.json")
+
+
+def test_planning_writes_the_metadata_of_the_listed_files_to_the_cache(tmp_path):
+    sam = duplicated_campaign()
+
+    plan_cleanup([RECO1, LARCV], sam, cache_path=cache_path(tmp_path))
+
+    with open(cache_path(tmp_path)) as f:
+        rows = json.load(f)["rows"]
+    assert sorted(rows) == sorted(n for names in sam.definitions.values() for n in names)
+    assert rows["reco1_101.root"] == {"process_id": 101, "parents": ["gen_1.root"], "tag": "x_reco1_sbnd"}
+
+
+def test_a_second_plan_reads_no_metadata_for_cached_files_and_makes_the_same_plan(tmp_path):
+    first_sam, second_sam = duplicated_campaign(), duplicated_campaign()
+    first = plan_cleanup([RECO1, LARCV], first_sam, cache_path=cache_path(tmp_path))
+
+    second = plan_cleanup([RECO1, LARCV], second_sam, cache_path=cache_path(tmp_path))
+
+    assert first_sam.batch_sizes and second_sam.batch_sizes == []
+    assert second == first
+
+
+def test_a_new_file_is_read_alone_and_joins_its_input_group_in_the_new_plan(tmp_path):
+    plan_cleanup([RECO1, LARCV], duplicated_campaign(), cache_path=cache_path(tmp_path))
+    sam = duplicated_campaign()
+    sam.add("x_reco1_sbnd", "reco1_102.root", "gen_1.root", 102)
+    sam.add("x_larcvreco1_sbnd", "larcv_102.root", "gen_1.root", 102)
+
+    plan = plan_cleanup([RECO1, LARCV], sam, cache_path=cache_path(tmp_path))
+
+    assert sam.batch_sizes == [1, 1]
+    assert sorted(plan["inputs"]["gen_1.root"]["retired"]["x_reco1_sbnd"]) == ["reco1_101.root", "reco1_102.root"]
+    assert plan["inputs"]["gen_1.root"]["kept_process_id"] == 100
+
+
+def test_a_file_that_is_no_longer_listed_is_dropped_from_the_plan_and_the_cache(tmp_path):
+    plan_cleanup([RECO1, LARCV], duplicated_campaign(), cache_path=cache_path(tmp_path))
+    sam = duplicated_campaign()
+    sam.retired.update({"reco1_101.root", "larcv_101.root"})
+
+    plan = plan_cleanup([RECO1, LARCV], sam, cache_path=cache_path(tmp_path))
+
+    assert "reco1_101.root" not in [row["file"] for row in plan["definitions"][1]["retire"]]
+    with open(cache_path(tmp_path)) as f:
+        assert "reco1_101.root" not in json.load(f)["rows"]
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"version": 0, "rows": {"reco1_100.root": {}}}', '{"rows": 5}'])
+def test_an_unreadable_or_foreign_cache_is_ignored(tmp_path, text):
+    with open(cache_path(tmp_path), "w") as f:
+        f.write(text)
+    sam = duplicated_campaign()
+
+    plan = plan_cleanup([RECO1, LARCV], sam, cache_path=cache_path(tmp_path))
+
+    assert sam.batch_sizes
+    assert plan["inputs"]["gen_1.root"]["kept_process_id"] == 100
+
+
+def test_without_a_cache_path_nothing_is_cached(tmp_path):
+    sam = duplicated_campaign()
+
+    plan_cleanup([RECO1, LARCV], sam)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_plan_still_saves_what_it_read(tmp_path):
+    sam = duplicated_campaign()
+    real = sam.getMultipleMetadata
+    calls = []
+
+    def flaky(names):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("SAM down")
+        return real(names)
+
+    sam.getMultipleMetadata = flaky
+    with pytest.raises(OSError):
+        plan_cleanup([RECO1, LARCV], sam, cache_path=cache_path(tmp_path))
+
+    with open(cache_path(tmp_path)) as f:
+        assert json.load(f)["rows"]
+
+
+def test_clean_definitions_caches_in_the_stage_cache_directory(tmp_path):
+    clean_definitions(make_cfg(tmp_path), [RECO1, LARCV], duplicated_campaign(), dry_run=True)
+
+    assert (tmp_path / "my_stage_cleanup_metadata_cache.json").exists()
