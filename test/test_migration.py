@@ -744,7 +744,7 @@ def run_definition_script(tmp_path, files, in_sbn=(), migrate=None, skip=(), wro
         _fake_bin(bin_dir, name, "")
         (bin_dir / name).write_text(body.format(python=sys.executable))
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MIRROR_DIR": str(tmp_path), "FAKE_SAM": str(sam)}
-    script = os.path.join(os.path.dirname(migration.__file__), "migrate_definition.sh")
+    script = os.path.join(os.path.dirname(migration.__file__), "MIRROR_SCRIPTS", "migrate_definition.sh")
     work = tmp_path / "work"
     work.mkdir()
     result = subprocess.run(
@@ -817,3 +817,35 @@ def test_many_offending_files_are_counted_not_all_named(tmp_path):
     named = [line for line in result.stdout.splitlines() if line.startswith("File not mirrored:  -> f")]
     assert len(named) == 50
     assert "File not mirrored:  -> ... and 70 more (120 in all)" in result.stdout
+
+
+# --- the mirror scripts live in this repo ---
+
+SCRIPTS = os.path.dirname(migration.__file__)
+MIRROR_SCRIPTS = os.path.join(SCRIPTS, "MIRROR_SCRIPTS")
+
+
+def test_the_job_runs_the_mirror_scripts_in_this_repo_by_default():
+    text = open(os.path.join(SCRIPTS, "run_migration_job.sh")).read()
+
+    assert 'MIRROR_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/MIRROR_SCRIPTS' in text
+    for name in ("run_migration_container.sh", "refresh_token_loop.sh", "migrate_definition.sh",
+                 "SBND2026A_scripts/migrate_sam_files_drop_parents.py", "SBND2026A_scripts/migrate_sam_definitions.py"):
+        assert os.path.exists(os.path.join(MIRROR_SCRIPTS, name)), name
+
+
+def test_no_script_still_runs_anything_from_the_old_mirror_directory():
+    names = [os.path.join(SCRIPTS, "run_migration_job.sh")] + [
+        os.path.join(MIRROR_SCRIPTS, n) for n in os.listdir(MIRROR_SCRIPTS) if n.endswith(".sh")
+    ]
+    for name in names:
+        code = [l for l in open(name).read().splitlines() if not l.lstrip().startswith("#")]
+        assert not any("sbnd_to_sbn_mirror" in l for l in code), name
+
+
+def test_the_container_script_works_in_the_logs_directory_and_runs_the_script_beside_it():
+    text = open(os.path.join(MIRROR_SCRIPTS, "run_migration_container.sh")).read()
+
+    assert 'work="$(dirname "$log")"' in text
+    assert "--pwd ${work}" in text and "cd ${work};" in text
+    assert "bash ${scripts}/migrate_definition.sh" in text

@@ -5,7 +5,7 @@
 
 definition="$1"
 log="$2"
-mirror="${MIRROR_DIR:-/exp/sbnd/app/users/sbndpro/sbnd_to_sbn_mirror}"
+mirror="${MIRROR_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/MIRROR_SCRIPTS}"
 uid=$(id -u)
 
 # No claim yet: a failure here leaves the definition free for another machine.

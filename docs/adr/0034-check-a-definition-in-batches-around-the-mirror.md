@@ -11,7 +11,7 @@ scripts start.
 
 ## Decision
 
-`scripts/migrate_definition.sh` replaces those loops with queries on 200 files
+`scripts/MIRROR_SCRIPTS/migrate_definition.sh` replaces those loops with queries on 200 files
 (or on the whole definition) and runs the same two mirror scripts. It prints the
 lines `migration.py` reads from the log, unchanged:
 
@@ -32,10 +32,18 @@ the two pre-checks took 73.5 s in all. On 10,000 files the old per-file calls
 and the new queries gave the same answers for 200 migrated files (all in SBN, all
 flagged) and the new ones found nothing for the rest, as expected.
 
+The mirror scripts were not under version control and the wrapper is not ours
+to overwrite, so they are copied into `scripts/MIRROR_SCRIPTS/` (README there
+lists what each file is and what was changed) and `run_migration_job.sh` runs
+those; the original mirror directory is left as it was. The Python scripts and
+`refresh_token_loop.sh` are copies; `run_migration_container.sh` runs the
+scripts beside itself and works in the log's directory (the `.list` files
+land there) instead of the mirror directory. `MIRROR_DIR` still overrides the
+directory.
+
 ## Consequences
 
-- The mirror directory's `migrate_definition.sh` must be replaced by this file
-  for the saving to apply; it is not in git there.
+- Nothing in the mirror directory is changed or needed.
 - The two mirror Python scripts are untouched: they still read and write one
   file at a time (about 7 SAM calls a file). Reading with `getMultipleMetadata`
   in batches there is the next saving.

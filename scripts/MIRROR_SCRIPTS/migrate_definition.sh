@@ -1,7 +1,8 @@
 #!/bin/bash
 # Mirrors one Output Definition from SBND SAM to SBN SAM: checks before and after
 # with a few queries per 200 files instead of three samweb calls per file, and
-# runs the same mirror scripts. A drop-in for sbnd_to_sbn_mirror/migrate_definition.sh:
+# runs the same mirror scripts (next to it, in SBND2026A_scripts). Replaces
+# sbnd_to_sbn_mirror/migrate_definition.sh:
 # it prints the same lines migration.py reads from the log ("File not mirrored",
 # "sbn.migrate field error", "Done Mirroring Dataset!!!!"). See docs/adr/0034.
 # Usage: bash migrate_definition.sh <definition>
@@ -9,7 +10,7 @@
 set -euo pipefail
 
 definition="$1"
-mirror="${MIRROR_DIR:-/exp/sbnd/app/users/sbndpro/sbnd_to_sbn_mirror}"
+mirror="${MIRROR_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 BATCH=200       # file names per query
 SHOWN=50        # offending files named per check; the rest are counted
 
