@@ -328,3 +328,73 @@ def test_run_test_launch_makes_no_input_dataset_call(monkeypatch):
     psc.run_test_launch(make_cfg(test_launch=True), dry_run=False)
 
     assert recording.calls == [("submit_next_slice",)]
+
+
+# --- LaunchFailed (POMS accepted the launch, then failed it) ---
+
+from poms_session import LaunchFailed
+
+
+class ScriptedSession(RecordingSession):
+    """submit_next_slice() answers from `results`; an exception in it is raised."""
+
+    def __init__(self, results):
+        super().__init__()
+        self.results = iter(results)
+
+    def submit_next_slice(self):
+        self.calls.append(("submit_next_slice",))
+        result = next(self.results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def plan_cfg(tmp_path):
+    return make_cfg(cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=0)
+
+
+def test_submit_plan_reports_whether_it_submitted_ran_out_of_splits_or_hit_a_failed_launch(tmp_path):
+    kw = {"set_input_dataset": False}
+    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession(["1"]), [True], **kw) == psc.SUBMITTED
+    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession([None]), [True], **kw) == psc.EXHAUSTED
+    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession([LaunchFailed("77")]), [True], **kw) == psc.LAUNCH_FAILED
+
+
+def test_a_failed_launch_is_not_counted_and_stops_the_plan(tmp_path):
+    cfg = plan_cfg(tmp_path)
+    session = ScriptedSession(["1", LaunchFailed("submission 77 is LaunchFailed"), "3"])
+
+    assert psc.submit_plan(cfg, session, [True, False, False], set_input_dataset=False) == psc.LAUNCH_FAILED
+
+    assert cfg["last_split"] == 1
+    assert len([c for c in session.calls if c[0] == "submit_next_slice"]) == 2
+
+
+def test_run_does_not_start_recovery_after_a_failed_launch(monkeypatch, tmp_path):
+    called = []
+    monkeypatch.setattr(psc.recovery, "evaluate_and_run_recovery", lambda cfg, session: called.append(1))
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: ScriptedSession([LaunchFailed("77")]))
+    patch_snapshot(monkeypatch, plan=[True], recovery=True)
+    cfg = make_cfg(config_path=str(make_config_file(tmp_path)), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=0)
+
+    psc.run(cfg, dry_run=False)
+
+    assert called == []
+
+
+def test_run_test_launch_logs_a_failed_launch_instead_of_crashing(monkeypatch, caplog):
+    class Failing:
+        def __init__(self, pc, cfg):
+            pass
+
+        def submit_next_slice(self):
+            raise LaunchFailed("submission 77 is LaunchFailed")
+
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", Failing)
+
+    psc.run_test_launch(make_cfg(test_launch=True), dry_run=False)
+
+    assert any(r.levelname == "ERROR" and "LaunchFailed" in r.getMessage() for r in caplog.records)

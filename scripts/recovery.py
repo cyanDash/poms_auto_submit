@@ -57,7 +57,7 @@ def evaluate_and_run_recovery(cfg, session):
     """Runs at most once per campaign stage. Returns 'recovery_script_failed' |
     'no_recovery_needed' | 'recovery_plan_failed' | 'recovery_submitted' |
     'recovery_submit_failed'."""
-    from poms_auto_submit import full_input_dataset, persist_last_split, plan_next_slices, submit_plan
+    from poms_auto_submit import SUBMITTED, full_input_dataset, persist_last_split, plan_next_slices, submit_plan
 
     # The stage's own dataset is only the last slice; see docs/adr/0022.
     input_dataset = full_input_dataset(cfg["input_dataset_template"])
@@ -101,8 +101,9 @@ def evaluate_and_run_recovery(cfg, session):
 
     _mark_handled(cfg)
 
-    if not submit_plan(cfg, session, plan, set_input_dataset=False):
-        logging.error("recovery: submit_next_slice() returned None immediately after resetting cs_last_split")
+    if submit_plan(cfg, session, plan, set_input_dataset=False) != SUBMITTED:
+        # A failed launch is already logged by submit_plan().
+        logging.error("recovery: no slice was launched after resetting cs_last_split")
         return "recovery_submit_failed"
 
     logging.info("recovery: submitted %d slice(s) against recovery dataset=%s", len(plan), recovery_dataset)
