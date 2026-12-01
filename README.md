@@ -236,15 +236,13 @@ And paste the following script:
 ```cron
 SHELL=/bin/bash
 MAILTO=you@example.org
-0 * * * * cd /path/to/poms_auto_submit && git checkout -q main && source setup.sh && ./scripts/poms_auto_submit.py -c /path/to/config/file &>> /path/to/cron.out
+0 * * * * cd /path/to/poms_auto_submit && git checkout -q main && { source setup.sh && ./scripts/poms_auto_submit.py -c /path/to/config/file; } &>> /path/to/cron.out
 ```
 Make appropriate changes for the file paths. You now have a crontab installed that runs at the first minute of every hour.
 
-Keep `&>> /path/to/cron.out` and `MAILTO`: they catch what the script's own log and alert mail cannot. The script logs to `logs/<campaign_name>/poms_auto_submit.log` and mails an alert when a run fails (see `[email]` in `configs/config.ini` and docs/adr/0025), but both only start once the config is read. A bad ini, a missing Python module or a traceback at start-up reaches only stderr, so `cron.out` is where to look. The redirect belongs to the script alone: if `cd`, `git checkout` or `source setup.sh` fail, cron mails their stderr to `MAILTO`. Check `cron.out` as well as the log when a run did nothing, and set up the crontab only after a manual run with `--dry-run` works, since a bad ini is a setup error the alert mail cannot report.
+Keep `&>> /path/to/cron.out`. The script logs to `logs/<campaign_name>/poms_auto_submit.log` and mails an alert when a run fails (see `[email]` in `configs/config.ini` and docs/adr/0025), but both only start once the config is read. A bad ini, a missing Python module or a traceback at start-up reaches only stderr, so `cron.out` is where to look when a run did nothing. Redirect `source setup.sh` as well: it prints a few lines on every run, and cron mails any output that is not redirected.
 
-Check the logs on a daily basis during the campaign to notice errors.
-
-Make sure to delete the crontab at the end of your campaign.
+`MAILTO` does not send the script's output or log. Cron mails only what a job prints outside the redirect, so with this line you hear only when `cd` or `git checkout` fail, or the redirect cannot open `cron.out`. Set up the crontab only after a manual run with `--dry-run` works, since a bad ini is a setup error the alert mail cannot report.
 
 ## Branches for special campaigns
 
