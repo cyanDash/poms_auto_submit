@@ -66,7 +66,8 @@ class Alerter(logging.Handler):
 
     def activate(self, dry_run=False):
         """Listen to the root logger's alert events; call after logging is set up
-        so the log file already holds the record that raised the alert."""
+        so the log file already holds the record that raised the alert. Events
+        are INFO or WARNING records, so the root logger must be at INFO or lower."""
         self.dry_run = dry_run
         root = logging.getLogger()
         if self not in root.handlers:

@@ -19,14 +19,6 @@ def make_alerter(tmp_path, to="me@x.org", runs=2):
     return alert.Alerter(parse(f"[email]\nto = {to}\n"), make_cfg(log_file=str(log)))
 
 
-@pytest.fixture(autouse=True)
-def detach_alerters():
-    yield
-    root = logging.getLogger()
-    for handler in [h for h in root.handlers if isinstance(h, alert.Alerter)]:
-        root.removeHandler(handler)
-
-
 def test_no_email_section_key_or_value_means_no_recipient(monkeypatch, tmp_path):
     sent = use_fake_smtp(monkeypatch)
     cfg = make_cfg(log_file=str(tmp_path / "x.log"))

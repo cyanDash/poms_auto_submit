@@ -77,5 +77,9 @@ _Avoid_: keeper, best file.
 **Campaign Type** (`data` / `mc`):
 Not a POMS field — inferred by `scripts/run_recovery.sh` from whether the Input Dataset's first file's name contains `data_EventBuilder`. A `data` campaign's Recovery Dataset gets prestaged from tape before its recovery slice is submitted; an `mc` (Monte Carlo) campaign's files were never written to tape from a detector, so prestaging is skipped.
 
+**Alerter**:
+The one module (`scripts/alert.py`) that mails the operator, built once per config as `cfg["alert"]` from the ini's `[email] to` (no section, key or value means no mail; a `--dry-run` never mails). A script calls `activate`, wraps its run in `guard(name)` and calls `report(subject)`. Modules that must not import it (PomsSession, recovery, cleanup) ask for a mail by logging with `extra={"alert": subject, "submission_id": id}`; `extra={"campaign_stage_id": id}` is kept for the POMS link. The log records must be INFO or WARNING and the root logger at INFO. The mail names the Campaign, links the Submission or Campaign Stage and carries the log from the previous run's start marker (see docs/adr/0030).
+_Avoid_: notifier, mailer.
+
 **Role**:
 An experiment member's submission privilege level in POMS, held in `cfg["role"]`. `analysis` is the default every experiment member has. `production` is a restricted privilege held only by people trusted to run submissions that produce datasets for the whole experiment to use — it carries priority (see Subgroup) and is the convention under which an Input Dataset always gets built (see Input Dataset). `poms_auto_submit` fixes `cfg["role"]` to `production`: it only ever runs as the `sbndpro` account, whose managed token is pinned to that role (see docs/adr/0004-run-as-sbndpro-with-managed-tokens.md).
