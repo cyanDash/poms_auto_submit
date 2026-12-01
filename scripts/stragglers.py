@@ -37,7 +37,7 @@ def manage(cfg, snapshot, remove=None, dry_run=False, now=None):
     previous = _load(cfg)
 
     if snapshot.condor_error:
-        logging.warning("condor_q failed -- straggler records unchanged")
+        logging.warning("condor_q failed -- trailing job records unchanged")
         return
     progress_by_id = {str(s.get("submission_id")): (s, progress) for s, progress in snapshot.entries()}
 
@@ -50,7 +50,7 @@ def manage(cfg, snapshot, remove=None, dry_run=False, now=None):
             continue
         if record is None and s.get("outside_window"):
             logging.warning(
-                "submission_id=%s is a Straggler (unfinished=%d) outside the 72h window "
+                "submission_id=%s is a trailing job (unfinished=%d) outside the 72h window "
                 "-- not tracked, remove it manually if it is stuck", sid, progress.unfinished,
             )
             continue
@@ -92,10 +92,10 @@ def _remove(cfg, s, record, remove, dry_run):
         logging.warning("dry-run: would condor_rm submission_id=%s jobsub_job_id=%s %s", sid, jobsub_job_id, detail)
         return False
     if remove(cfg["experiment"], jobsub_job_id):
-        logging.warning("condor_rm removed stalled Straggler submission_id=%s jobsub_job_id=%s %s", sid, jobsub_job_id, detail)
+        logging.warning("condor_rm removed stalled trailing job submission_id=%s jobsub_job_id=%s %s", sid, jobsub_job_id, detail)
         return True
     logging.warning(
-        "condor_rm FAILED for stalled Straggler submission_id=%s jobsub_job_id=%s %s -- will retry", sid, jobsub_job_id, detail,
+        "condor_rm FAILED for stalled trailing job submission_id=%s jobsub_job_id=%s %s -- will retry", sid, jobsub_job_id, detail,
         extra={"failure": "straggler_failed", "detail": f"condor_rm failed for submission {sid}"},
     )
     return False

@@ -81,7 +81,7 @@ def test_third_stalled_run_removes_once_with_job_id_and_drops_record(tmp_path, c
         env.run({"1@s": live(50)})
     assert env.removed == ["1@s"]
     assert env.records() == {}
-    assert any("removed stalled Straggler" in r.getMessage() and "unfinished=50" in r.getMessage() for r in caplog.records)
+    assert any("removed stalled trailing job" in r.getMessage() and "unfinished=50" in r.getMessage() for r in caplog.records)
 
 
 def test_failed_removal_keeps_record_and_retries(tmp_path):

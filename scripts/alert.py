@@ -51,7 +51,7 @@ MODES = {
     "launch_failed": Mode(14, 1, "POMS launch failed"),
     "poms_unavailable": Mode(20, 3, "POMS unavailable"),
     "sam_error": Mode(21, 1, "SAM error"),
-    "straggler_failed": Mode(22, 3, "straggler removal failed"),
+    "straggler_failed": Mode(22, 3, "trailing job removal failed"),
 }
 
 
