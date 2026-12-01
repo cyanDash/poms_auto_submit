@@ -243,3 +243,65 @@ def test_span_refuses_while_a_submission_runs(monkeypatch, tmp_path):
     name, error = window_recovery.span_window(cfg, session, sam, 1794722400)
 
     assert name is None and "still running" in error and sam.made == []
+
+
+# --- alert wiring ----------------------------------------------------------
+
+import logging
+import sys
+import types
+
+import alert
+from helpers import use_fake_smtp
+from test_switch import EMAIL, make_config_file
+
+
+def run_main(tmp_path, monkeypatch, outcome, *args):
+    path = make_config_file(tmp_path, monkeypatch, extra=EMAIL)
+    if isinstance(outcome, Exception):
+        def recover(*a, **k):
+            raise outcome
+    else:
+        def recover(*a, **k):
+            return outcome
+    monkeypatch.setattr(window_recovery, "recover_window", recover)
+    monkeypatch.setattr(window_recovery, "PomsSession", lambda pc, cfg: object())
+    monkeypatch.setattr(window_recovery.sam_client, "get_sam_client", lambda experiment: object())
+    monkeypatch.setattr(window_recovery.failed_inputs, "run", lambda *a, **k: None)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(sys, "argv", ["window_recovery.py", "--config", str(path), *args])
+    try:
+        return window_recovery.main()
+    finally:
+        root = logging.getLogger()
+        for handler in [h for h in root.handlers if isinstance(h, alert.Alerter)]:
+            root.removeHandler(handler)
+
+
+@pytest.mark.parametrize("outcome", ["no_window", "output_definitions_failed", "unsafe_test_overrides", "recovery_failed"])
+def test_a_failed_window_recovery_mails_its_outcome(tmp_path, monkeypatch, outcome):
+    sent = use_fake_smtp(monkeypatch)
+
+    assert run_main(tmp_path, monkeypatch, outcome) == 1
+    assert [m["Subject"] for _, _, m in sent] == [f"[poms_auto_submit] test_campaign: window recovery {outcome}"]
+
+
+def test_a_submitted_window_recovery_mails_nothing(tmp_path, monkeypatch):
+    sent = use_fake_smtp(monkeypatch)
+
+    assert run_main(tmp_path, monkeypatch, "recovery_submitted") == 0
+    assert sent == []
+
+
+def test_a_crashed_window_recovery_mails_the_exception(tmp_path, monkeypatch):
+    sent = use_fake_smtp(monkeypatch)
+
+    assert run_main(tmp_path, monkeypatch, RuntimeError("boom")) == 1
+    assert [m["Subject"] for _, _, m in sent] == ["[poms_auto_submit] test_campaign: window recovery run failed: RuntimeError: boom"]
+
+
+def test_a_failed_dry_run_window_recovery_mails_nothing(tmp_path, monkeypatch):
+    sent = use_fake_smtp(monkeypatch)
+
+    assert run_main(tmp_path, monkeypatch, "recovery_failed", "--dry-run") == 1
+    assert sent == []

@@ -31,8 +31,9 @@ SUBGROUP_COMMAND_PATTERN = re.compile(r"--subgroup=(\S+)")
 JOBSUB_ID_POLL_SECONDS = 5
 # Give up waiting for it after this long: a Submission POMS never moves out of
 # `New` (seen on an empty window, 2026-11-21) would otherwise hold the run's
-# lock for days. The Submission still counts as launched.
-JOBSUB_ID_MAX_WAIT_SECONDS = 900
+# lock for days. The Submission still counts as launched, and the log record
+# carries an alert event (alert.py), so the operator is mailed.
+JOBSUB_ID_MAX_WAIT_SECONDS = 300
 
 # See CONTEXT.md's Status entry for why Held/New/Idle count as in-flight.
 ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
@@ -76,6 +77,7 @@ class PomsSession:
             self._campaign_stage_id = self.pc.get_campaign_stage_id(
                 self.cfg["experiment"], self.cfg["campaign_name"], self.cfg["campaign_stage_name"]
             )
+            logging.info("campaign_stage_id=%s", self._campaign_stage_id, extra={"campaign_stage_id": self._campaign_stage_id})
         return self._campaign_stage_id
 
     @property
@@ -377,6 +379,7 @@ class PomsSession:
                 logging.warning(
                     "submission %s has no jobsub_job_id after %ds -- counting it as launched",
                     submission_id, JOBSUB_ID_MAX_WAIT_SECONDS,
+                    extra={"alert": f"no jobsub_job_id after {JOBSUB_ID_MAX_WAIT_SECONDS}s", "submission_id": submission_id},
                 )
                 return submission_id
             time.sleep(JOBSUB_ID_POLL_SECONDS)

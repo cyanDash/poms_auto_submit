@@ -191,6 +191,7 @@ def main():
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
         handlers=[logging.FileHandler(cfg["log_file"]), logging.StreamHandler()],
     )
+    cfg["alert"].activate(args.dry_run)
     logging.info("===== window_recovery run start =====")
     try:
         if not cfg["switch"]:
@@ -201,25 +202,30 @@ def main():
             logging.info("previous run still active (lock held), skipping this run")
             return 0
         try:
-            setup_poms_client_path()
-            import poms_client as pc
+            with cfg["alert"].guard("window recovery run"):
+                setup_poms_client_path()
+                import poms_client as pc
 
-            session = PomsSession(pc, cfg)
-            test_session = PomsSession(pc, {**cfg, "test_launch": True})
-            sam = sam_client.get_sam_client(cfg["experiment"])
-            if args.failed_inputs_all:
-                failed_inputs.run(cfg, sam, all_pending=True, dry_run=args.dry_run)
-                return 0
-            # The previous recovery has finished by now: record what it left.
-            failed_inputs.run(cfg, sam, dry_run=args.dry_run)
-            window = None
-            if args.since:
-                window, error = span_window(cfg, session, sam, split_window._unix(args.since), dry_run=args.dry_run)
-                if error:
-                    logging.error("window recovery --since %s: %s", args.since, error)
+                session = PomsSession(pc, cfg)
+                test_session = PomsSession(pc, {**cfg, "test_launch": True})
+                sam = sam_client.get_sam_client(cfg["experiment"])
+                if args.failed_inputs_all:
+                    failed_inputs.run(cfg, sam, all_pending=True, dry_run=args.dry_run)
+                    return 0
+                # The previous recovery has finished by now: record what it left.
+                failed_inputs.run(cfg, sam, dry_run=args.dry_run)
+                window = None
+                if args.since:
+                    window, error = span_window(cfg, session, sam, split_window._unix(args.since), dry_run=args.dry_run)
+                    if error:
+                        logging.error("window recovery --since %s: %s", args.since, error)
+                        cfg["alert"].report(f"window recovery --since {args.since}: {error}")
+                        return 1
+                outcome = recover_window(cfg, session, test_session, sam, dry_run=args.dry_run, window=window)
+                if outcome in ("no_window", "output_definitions_failed", "unsafe_test_overrides", "recovery_failed"):
+                    cfg["alert"].report(f"window recovery {outcome}")
                     return 1
-            outcome = recover_window(cfg, session, test_session, sam, dry_run=args.dry_run, window=window)
-            return 1 if outcome in ("no_window", "output_definitions_failed", "unsafe_test_overrides", "recovery_failed") else 0
+                return 0
         except Exception:
             logging.exception("window recovery run failed")
             return 1
