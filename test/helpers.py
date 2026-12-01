@@ -195,3 +195,8 @@ def use_fake_smtp(monkeypatch, fail=False):
     FakeSMTP.sent, FakeSMTP.fail = [], fail
     monkeypatch.setattr(alert.smtplib, "SMTP", FakeSMTP)
     return FakeSMTP.sent
+
+
+def alert_events(caplog):
+    """The alert subjects (log records carrying `extra={"alert": ...}`) in `caplog`."""
+    return [r.alert for r in caplog.records if hasattr(r, "alert")]

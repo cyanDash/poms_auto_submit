@@ -108,5 +108,8 @@ def evaluate_and_run_recovery(cfg, session):
         logging.error("recovery: submit_next_slice() returned None immediately after resetting cs_last_split")
         return "recovery_submit_failed"
 
-    logging.info("recovery: submitted %d slice(s) against recovery dataset=%s", len(plan), recovery_dataset)
+    logging.info(
+        "recovery: submitted %d slice(s) against recovery dataset=%s", len(plan), recovery_dataset,
+        extra={"alert": f"recovery submitted: {len(plan)} slice(s) against {recovery_dataset}"},
+    )
     return "recovery_submitted"

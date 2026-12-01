@@ -4,7 +4,7 @@ import types
 
 import poms_auto_submit as psc
 import state
-from helpers import make_cfg
+from helpers import alert_events, make_cfg
 
 
 class RecordingSession:
@@ -376,3 +376,36 @@ def test_run_dry_run_does_not_evaluate_recovery_at_max_splits(monkeypatch, tmp_p
     )
 
     assert "recovery" not in events
+
+
+def run_plan(monkeypatch, tmp_path, session, plan, last_split):
+    config_path = make_config_file(tmp_path)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: session)
+    patch_snapshot(monkeypatch, plan=plan, recovery=False)
+    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=last_split)
+    psc.run(cfg, dry_run=False)
+
+
+def test_reaching_max_splits_raises_one_alert(monkeypatch, tmp_path, caplog):
+    caplog.set_level("INFO")
+
+    run_plan(monkeypatch, tmp_path, RecordingSession(), [True, False], last_split=3)
+
+    assert alert_events(caplog) == ["max_splits reached: 5 of 5 slices submitted"]
+
+
+def test_submitting_below_max_splits_raises_no_alert(monkeypatch, tmp_path, caplog):
+    caplog.set_level("INFO")
+
+    run_plan(monkeypatch, tmp_path, RecordingSession(), [True, False], last_split=0)
+
+    assert alert_events(caplog) == []
+
+
+def test_poms_running_out_of_splits_early_raises_an_alert(monkeypatch, tmp_path, caplog):
+    caplog.set_level("INFO")
+
+    run_plan(monkeypatch, tmp_path, RecordingSessionNoMoreSplits(), [True, False], last_split=2)
+
+    assert alert_events(caplog) == ["POMS has no more splits: 2 of 5 slices submitted"]

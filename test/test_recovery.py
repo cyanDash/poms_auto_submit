@@ -7,7 +7,7 @@ import pytest
 import condor_progress as recovery_condor_progress
 import recovery
 from campaign_snapshot import CampaignSnapshot
-from helpers import make_cfg
+from helpers import alert_events, make_cfg
 from recovery import evaluate_and_run_recovery, run_recovery_script
 
 
@@ -392,3 +392,19 @@ def test_any_still_running_true_for_live_dag_at_100_pct():
     from helpers import make_cfg
     subs = [{"submission_id": 1, "status": "Completed", "jobsub_job_id": "1@s"}]
     assert CampaignSnapshot(make_cfg(), subs, lambda e, j: Progress("live", 100.0)).any_still_running() is True
+
+
+def test_recovery_submitted_raises_an_alert(tmp_path, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    config_path = make_config_file(tmp_path, last_split=5)
+    cfg = make_cfg(
+        config_path=str(config_path), last_split=5,
+        cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), campaign_name="test_campaign",
+    )
+    session = FakeSession(progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}], submit_result="new-sub-id")
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a: (0.5, 0.98, "recovery_dataset_name"))
+
+    assert evaluate_and_run_recovery(cfg, session) == "recovery_submitted"
+
+    assert alert_events(caplog) == ["recovery submitted: 1 slice(s) against recovery_dataset_name"]

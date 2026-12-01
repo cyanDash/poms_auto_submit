@@ -56,6 +56,10 @@ def run_cleanup(cfg, session, sam=None, dry_run=False):
         logging.info("dry-run: plan written to %s -- nothing retired, switch left on", result["plan_path"])
         return True
 
+    logging.info(
+        "cleanup: verified -- everything is done",
+        extra={"alert": "everything done: cleanup verified, switch turning off"},
+    )
     persist_switch(cfg, False)
     cfg["switch"] = False
     logging.info("cleanup: done and verified -- switch turned off")

@@ -177,9 +177,18 @@ def run(cfg, dry_run):
     if not submit_plan(cfg, session, plan):
         # POMS ran out of splits before max_splits; infer before recovery
         # can switch the stage to the Recovery Dataset.
+        logging.info(
+            "POMS has no more splits: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],
+            extra={"alert": f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"},
+        )
         infer_output_definitions(cfg, session, dry_run)
         if CampaignSnapshot.take(cfg, session).recovery_ready():
             recovery.evaluate_and_run_recovery(cfg, session)
+    elif no_splits_left(cfg):
+        logging.info(
+            "max_splits reached: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],
+            extra={"alert": f"max_splits reached: {cfg['last_split']} of {cfg['max_splits']} slices submitted"},
+        )
 
 
 def run_test_launch(cfg, dry_run):

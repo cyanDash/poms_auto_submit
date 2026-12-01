@@ -1,4 +1,4 @@
-# Email the operator when a run does not finish cleanly
+# Email the operator when a run does not finish cleanly or reaches a milestone
 
 ## Context
 
@@ -14,6 +14,17 @@ blocked later launches until it was found by hand.
 
 1. no `jobsub_job_id` after the wait (capped at 300 s; it was unbounded);
 2. a crashed run or test launch (exit 1).
+
+It also mails milestones, with the same body: the last slice submitted
+(`max_splits reached: N of N slices submitted`), POMS running out of splits
+early (`POMS has no more splits: ...`), a recovery submitted (`recovery
+submitted: N slice(s) against <dataset>`), and everything done. Everything is
+done when cleanup has verified and is about to turn the switch off, so the mail
+is sent just before that write (`everything done: cleanup verified, switch
+turning off`). Cleanup retires files in SAM and submits nothing, so there is no
+separate cleanup-submitted mail. With `do_cleanup` off nothing turns the switch
+off and no done mail is sent. When a migration step exists, "everything done"
+moves to its end.
 
 Skipped runs (switch off, lock held) do not alert; the flock is released by the
 kernel when a run dies, so a held lock means a run is still going. `--dry-run`
