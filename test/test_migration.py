@@ -10,6 +10,7 @@ import pytest
 
 import migration
 import state
+from condor_progress import Progress
 from campaign_snapshot import CampaignSnapshot
 from cleanup import run_cleanup
 from helpers import alert_events, duplicated_campaign, failure_modes, make_cfg
@@ -496,7 +497,7 @@ def test_migration_ready_after_cleanup_finished(tmp_path):
 
 
 @pytest.mark.parametrize("change", [
-    {"do_migration": False}, {"do_cleanup": False}, {"last_split": 4},
+    {"do_migration": False}, {"last_split": 4},
 ])
 def test_migration_not_ready(tmp_path, change):
     cfg = make_migration_cfg(tmp_path)
@@ -662,12 +663,51 @@ def test_a_sam_error_checking_locations_is_a_sam_failure(tmp_path, caplog):
     assert failure_modes(caplog) == ["sam_error"]
 
 
-def test_migration_without_cleanup_is_a_migration_failure(tmp_path, caplog):
+def test_migration_without_cleanup_follows_recovery_directly(tmp_path, caplog):
     cfg = make_migration_cfg(tmp_path)
-    cfg.update(do_cleanup=False, max_splits=5, last_split=5)
+    cfg.update(do_cleanup=False, do_recovery=True, max_splits=5, last_split=5)
+    state.write(cfg, "cleanup", None)
+    state.write(cfg, "recovery_handled", True)
+    submissions = [{"submission_id": 1, "status": "Completed"}]
+    finished = lambda *a: Progress("finished", 100.0)
 
-    assert CampaignSnapshot(cfg, [{"submission_id": 1}], lambda *a: None).migration_ready() is False
-    assert failure_modes(caplog) == ["migration_failed"]
+    assert CampaignSnapshot(cfg, submissions, finished).migration_ready() is True
+    assert failure_modes(caplog) == []
+
+
+def test_migration_without_cleanup_waits_for_recovery(tmp_path):
+    cfg = make_migration_cfg(tmp_path)
+    cfg.update(do_cleanup=False, do_recovery=True, max_splits=5, last_split=5)
+    state.write(cfg, "cleanup", None)
+    submissions = [{"submission_id": 1, "status": "Completed"}]
+
+    assert CampaignSnapshot(cfg, submissions, lambda *a: Progress("finished", 100.0)).migration_ready() is False
+
+
+def test_migration_without_cleanup_needs_no_recovery_when_recovery_is_off(tmp_path):
+    cfg = make_migration_cfg(tmp_path)
+    cfg.update(do_cleanup=False, do_recovery=False, max_splits=5, last_split=5)
+    state.write(cfg, "cleanup", None)
+    submissions = [{"submission_id": 1, "status": "Completed"}]
+
+    assert CampaignSnapshot(cfg, submissions, lambda *a: Progress("finished", 100.0)).migration_ready() is True
+
+
+def test_migration_without_cleanup_waits_for_the_last_submission_to_finish(tmp_path):
+    cfg = make_migration_cfg(tmp_path)
+    cfg.update(do_cleanup=False, do_recovery=False, max_splits=5, last_split=5)
+    state.write(cfg, "cleanup", None)
+    submissions = [{"submission_id": 1, "status": "Running", "jobsub_job_id": "1@s"}]
+
+    assert CampaignSnapshot(cfg, submissions, lambda *a: Progress("live", 60.0)).migration_ready() is False
+
+
+def test_migration_without_cleanup_does_not_start_before_any_submission(tmp_path):
+    cfg = make_migration_cfg(tmp_path)
+    cfg.update(do_cleanup=False, do_recovery=False, max_splits=5, last_split=5)
+    state.write(cfg, "cleanup", None)
+
+    assert snapshot(cfg).migration_ready() is False
 
 
 def test_the_job_gets_an_absolute_log_path_when_cache_dir_is_relative(tmp_path, monkeypatch):

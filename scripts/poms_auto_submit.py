@@ -114,12 +114,12 @@ def _manage_stragglers(cfg, snapshot, dry_run):
 
 def infer_output_definitions(cfg, session, dry_run, early=False):
     """Infers the Output Definitions once, for recovery and cleanup to read;
-    see docs/adr/0023. Does nothing unless do_recovery or do_cleanup is on or
-    they are already recorded. A failure is logged and retried next run. An
+    see docs/adr/0023. Does nothing unless do_recovery, do_cleanup or
+    do_migration is on or they are already recorded. A failure is logged and retried next run. An
     `early` try (a real Submission is past half way, splits are left) is
     silent unless it records them: the outputs may not be there yet, and the
     try once no splits are left reports a failure."""
-    if not (cfg["do_recovery"] or cfg["do_cleanup"]):
+    if not (cfg["do_recovery"] or cfg["do_cleanup"] or cfg.get("do_migration")):
         return
     if output_definitions.recorded_output_definitions(cfg):
         return

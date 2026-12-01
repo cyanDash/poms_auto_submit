@@ -656,3 +656,14 @@ def test_an_entry_point_starts_from_another_directory(tmp_path, script):
     )
 
     assert result.returncode == 0, result.stdout
+
+
+def test_migration_alone_is_enough_to_infer_the_output_definitions(monkeypatch):
+    called = []
+    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
+    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
+    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", lambda *a, **k: called.append(1))
+
+    psc.infer_output_definitions(make_cfg(do_migration=True), object(), dry_run=False)
+
+    assert called == [1]
