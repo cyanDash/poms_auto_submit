@@ -34,3 +34,12 @@ def test_given_client_is_returned_as_it_is():
     given = object()
 
     assert get_sam_client("sbnd", given) is given
+
+
+def test_is_sam_error_matches_samweb_client_exceptions_by_module():
+    import sam_client
+
+    SamError = type("Error", (Exception,), {"__module__": "samweb_client.exceptions"})
+
+    assert sam_client.is_sam_error(SamError("down")) is True
+    assert sam_client.is_sam_error(ValueError("x")) is False

@@ -168,3 +168,40 @@ def duplicated_campaign():
             sam.add("x_reco1_sbnd", f"reco1_{pid}.root", f"gen_{i}.root", pid)
             sam.add("x_larcvreco1_sbnd", f"larcv_{pid}.root", f"gen_{i}.root", pid)
     return sam
+
+
+class FakeSMTP:
+    """Stands in for smtplib.SMTP; mails land in `sent` as (host, port, message)."""
+
+    sent = []
+    fail = False
+
+    def __init__(self, host, port, timeout=None):
+        if FakeSMTP.fail:
+            raise OSError("relay down")
+        self.host, self.port = host, port
+
+    def send_message(self, msg):
+        FakeSMTP.sent.append((self.host, self.port, msg))
+
+    def quit(self):
+        pass
+
+
+def use_fake_smtp(monkeypatch, fail=False):
+    """Route alert mail to FakeSMTP; returns the list of mails sent."""
+    import alert
+
+    FakeSMTP.sent, FakeSMTP.fail = [], fail
+    monkeypatch.setattr(alert.smtplib, "SMTP", FakeSMTP)
+    return FakeSMTP.sent
+
+
+def alert_events(caplog):
+    """The alert subjects (log records carrying `extra={"alert": ...}`) in `caplog`."""
+    return [r.alert for r in caplog.records if hasattr(r, "alert")]
+
+
+def failure_modes(caplog):
+    """The failure modes (log records carrying `extra={"failure": ...}`) in `caplog`."""
+    return [r.failure for r in caplog.records if hasattr(r, "failure")]

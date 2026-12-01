@@ -7,7 +7,7 @@ import pytest
 import condor_progress as recovery_condor_progress
 import recovery
 from campaign_snapshot import CampaignSnapshot
-from helpers import make_cfg
+from helpers import alert_events, failure_modes, make_cfg
 from recovery import evaluate_and_run_recovery, run_recovery_script
 
 
@@ -392,3 +392,81 @@ def test_any_still_running_true_for_live_dag_at_100_pct():
     from helpers import make_cfg
     subs = [{"submission_id": 1, "status": "Completed", "jobsub_job_id": "1@s"}]
     assert CampaignSnapshot(make_cfg(), subs, lambda e, j: Progress("live", 100.0)).any_still_running() is True
+
+
+def test_recovery_submitted_raises_an_alert(tmp_path, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    config_path = make_config_file(tmp_path, last_split=5)
+    cfg = make_cfg(
+        config_path=str(config_path), last_split=5,
+        cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), campaign_name="test_campaign",
+    )
+    session = FakeSession(progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}], submit_result="new-sub-id")
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a: (0.5, 0.98, "recovery_dataset_name"))
+
+    assert evaluate_and_run_recovery(cfg, session) == "recovery_submitted"
+
+    assert alert_events(caplog) == ["recovery submitted: 1 slice(s) against recovery_dataset_name"]
+
+
+def _recovery_cfg(tmp_path):
+    return make_cfg(
+        config_path=str(make_config_file(tmp_path, last_split=5)), last_split=5,
+        cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), campaign_name="test_campaign",
+    )
+
+
+@pytest.mark.parametrize("error, mode", [
+    (recovery.RecoveryScriptError(5, "samweb create-definition failed"), "sam_error"),
+    (recovery.RecoveryScriptError(2, "samweb list failed"), "sam_error"),
+    (recovery.RecoveryScriptError(6, "count failed"), "sam_error"),
+    (recovery.RecoveryScriptError(1, "usage"), "recovery_failed"),
+    (RuntimeError("boom"), "recovery_failed"),
+])
+def test_a_failed_recovery_script_is_logged_with_its_mode(tmp_path, monkeypatch, caplog, error, mode):
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (_ for _ in ()).throw(error))
+
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), FakeSession()) == "recovery_script_failed"
+    assert failure_modes(caplog) == [mode]
+
+
+def test_missing_output_definitions_are_an_output_definitions_failure(tmp_path, caplog):
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), FakeSession()) == "output_definitions_failed"
+    assert failure_modes(caplog) == ["output_definitions"]
+
+
+def test_a_failed_refetch_after_the_dataset_switch_is_a_poms_unavailable_failure(tmp_path, monkeypatch, caplog):
+    session = FakeSession(progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}])
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
+
+    def break_progress(name):
+        session.get_progress = lambda: (_ for _ in ()).throw(RuntimeError("HTTP status: 400"))
+
+    session.set_recovery_input_dataset = break_progress
+
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), session) == "recovery_plan_failed"
+    assert failure_modes(caplog) == ["poms_unavailable"]
+
+
+def test_nothing_launched_after_the_reset_is_a_recovery_failure(tmp_path, monkeypatch, caplog):
+    session = FakeSession(progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}], submit_result=None)
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
+
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), session) == "recovery_submit_failed"
+    assert failure_modes(caplog) == ["recovery_failed"]
+
+
+def test_a_failed_launch_after_the_reset_is_a_failed_recovery_submit_logged_once(tmp_path, monkeypatch, caplog):
+    from poms_session import LaunchFailed
+
+    session = FakeSession(progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}])
+    session.submit_next_slice = lambda: (_ for _ in ()).throw(LaunchFailed("submission 77 is LaunchFailed"))
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
+
+    assert evaluate_and_run_recovery(_recovery_cfg(tmp_path), session) == "recovery_submit_failed"
+    assert failure_modes(caplog) == ["launch_failed"]

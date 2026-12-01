@@ -23,6 +23,12 @@ def is_file_not_found(error):
     return type(error).__name__ == "FileNotFound"
 
 
+def is_sam_error(error):
+    """Whether `error` comes from samweb_client (a SAM or network failure),
+    matched by module so nothing here imports samweb_client."""
+    return type(error).__module__.startswith("samweb_client")
+
+
 def get_sam_client(experiment, sam=None):
     """`sam` when one is given, else the real client for `experiment`."""
     return sam if sam is not None else _LazySamClient(experiment)

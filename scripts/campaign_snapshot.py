@@ -101,7 +101,10 @@ class CampaignSnapshot:
         if not (cfg.get("do_migration") and no_splits_left(cfg)):
             return False
         if not cfg["do_cleanup"]:
-            logging.error("migration: do_migration=1 needs do_cleanup=1 -- nothing started")
+            logging.error(
+                "migration: do_migration=1 needs do_cleanup=1 -- nothing started",
+                extra={"failure": "migration_failed", "detail": "do_migration=1 needs do_cleanup=1"},
+            )
             return False
         if not _cleanup_finished(cfg):
             return False

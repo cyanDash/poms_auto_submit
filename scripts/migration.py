@@ -147,6 +147,7 @@ def _verify(definition, exit_code, saw_done, saw_error, sbnd, sbn):
         logging.error(
             "migration: %s: job log is not clean (exit=%s, finished mirroring=%s, file errors=%s)",
             definition, exit_code, saw_done, saw_error,
+            extra={"failure": "migration_failed", "detail": f"{definition}: job log is not clean"},
         )
         return FAILED
     try:
@@ -154,12 +155,21 @@ def _verify(definition, exit_code, saw_done, saw_error, sbnd, sbn):
         target = sbn.countFiles(defname=definition)
     except Exception as error:
         if type(error).__name__ == "DefinitionNotFound":
-            logging.error("migration: %s: definition missing after the job: %s", definition, error)
+            logging.error(
+                "migration: %s: definition missing after the job: %s", definition, error,
+                extra={"failure": "migration_failed", "detail": f"{definition}: definition missing after the job"},
+            )
             return FAILED
-        logging.warning("migration: %s: SAM check failed (%s) -- will retry next run", definition, error)
+        logging.warning(
+            "migration: %s: SAM check failed (%s) -- will retry next run", definition, error,
+            extra={"failure": "sam_error", "detail": f"{definition}: {type(error).__name__}: {error}"[:120]},
+        )
         return RUNNING
     if source <= 0 or source != target:
-        logging.error("migration: %s: %d file(s) in SBND, %d in SBN", definition, source, target)
+        logging.error(
+            "migration: %s: %d file(s) in SBND, %d in SBN", definition, source, target,
+            extra={"failure": "migration_failed", "detail": f"{definition}: {source} file(s) in SBND, {target} in SBN"},
+        )
         return FAILED
     logging.info("migration: %s: verified, %d file(s) in SBN", definition, target)
     return DONE
@@ -175,10 +185,16 @@ def _ready_to_mirror(definition, sbnd):
             if SCRATCH_PATH not in row[0]
         }
     except Exception as error:
-        logging.warning("migration: %s: could not check file locations (%s) -- will retry next run", definition, error)
+        logging.warning(
+            "migration: %s: could not check file locations (%s) -- will retry next run", definition, error,
+            extra={"failure": "sam_error", "detail": f"{definition}: {type(error).__name__}: {error}"[:120]},
+        )
         return False
     if not names:
-        logging.error("migration: %s: no files -- not started, switch stays on", definition)
+        logging.error(
+            "migration: %s: no files -- not started, switch stays on", definition,
+            extra={"failure": "migration_failed", "detail": f"{definition}: no files"},
+        )
         return False
     on_scratch = len(names - off_scratch)
     if on_scratch:
@@ -186,6 +202,7 @@ def _ready_to_mirror(definition, sbnd):
             "migration: %s: %d of %d file(s) are only on scratch -- not started, "
             "will start once they are in persistent; switch stays on",
             definition, on_scratch, len(names),
+            extra={"failure": "migration_held", "detail": f"{definition}: {on_scratch} of {len(names)} file(s) only on scratch"},
         )
         return False
     return True
@@ -203,7 +220,10 @@ def _poll(definition, record, ssh, sbnd, sbn):
         return {**record, "status": _verify(definition, exit_code, saw_done, saw_error, sbnd, sbn)}
     alive = _screen_alive(ssh, owner, record["session"])
     if alive is False:
-        logging.error("migration: %s: job on %s ended without finishing", definition, owner)
+        logging.error(
+            "migration: %s: job on %s ended without finishing", definition, owner,
+            extra={"failure": "migration_failed", "detail": f"{definition}: job on {owner} ended without finishing"},
+        )
         return {**record, "status": FAILED}
     if alive is None:
         logging.warning("migration: %s: could not reach %s -- will check next run", definition, owner)
@@ -281,10 +301,15 @@ def _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run):
         logging.error(
             "migration: %s FAILED, log %s -- needs a person; it is never relaunched, switch stays on",
             definition, records[definition]["log"],
+            extra={"failure": "migration_failed", "detail": f"{definition} failed, log {records[definition]['log']}"},
         )
     if all(records.get(d, {}).get("status") == DONE for d in definitions):
         from poms_auto_submit import persist_switch
 
+        logging.info(
+            "migration: all %d definition(s) verified -- everything is done", len(definitions),
+            extra={"alert": "everything done: migration verified, switch turning off"},
+        )
         persist_switch(cfg, False)
         cfg["switch"] = False
         logging.info("migration: all %d definition(s) verified -- switch turned off", len(definitions))
@@ -296,11 +321,16 @@ def advance(cfg, dry_run=False, ssh=None, ticket=None, ticket_factory=None, slee
     switch off once every Output Definition is verified in SBN. A dry run
     only reads. Returns False when something needs attention."""
     if cfg["experiment"] != SOURCE_EXPERIMENT:
-        logging.error("migration: only %s can be mirrored, not %s", SOURCE_EXPERIMENT, cfg["experiment"])
+        logging.error(
+            "migration: only %s can be mirrored, not %s", SOURCE_EXPERIMENT, cfg["experiment"],
+            extra={"failure": "migration_failed", "detail": f"only {SOURCE_EXPERIMENT} can be mirrored"},
+        )
         return False
     definitions = [entry["name"] for entry in output_definitions.recorded_output_definitions(cfg)]
     if not definitions:
-        logging.error("migration: no output definitions recorded -- switch stays on")
+        logging.error(
+            "migration: no output definitions recorded -- switch stays on", extra={"failure": "output_definitions"},
+        )
         return False
     sbnd = sam_client.get_sam_client(SOURCE_EXPERIMENT, sbnd)
     sbn = sam_client.get_sam_client(TARGET_EXPERIMENT, sbn)
@@ -311,5 +341,8 @@ def advance(cfg, dry_run=False, ssh=None, ticket=None, ticket_factory=None, slee
         with (ticket_factory or Ticket)() as held:
             return _advance_with(cfg, definitions, held, ssh or held.ssh, sbnd, sbn, sleep, dry_run)
     except (TicketError, OSError) as error:
-        logging.error("migration: no Kerberos ticket (%s) -- nothing started, switch stays on", error)
+        logging.error(
+            "migration: no Kerberos ticket (%s) -- nothing started, switch stays on", error,
+            extra={"failure": "migration_failed", "detail": f"no Kerberos ticket: {error}"},
+        )
         return False

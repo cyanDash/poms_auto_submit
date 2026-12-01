@@ -29,6 +29,10 @@ SUBGROUP_COMMAND_PATTERN = re.compile(r"--subgroup=(\S+)")
 
 # jobsub_job_id isn't assigned synchronously with launch_jobs; poll for it.
 JOBSUB_ID_POLL_SECONDS = 5
+# Give up waiting for it after this long. The Submission still counts as
+# launched, and the log record carries an alert event (alert.py), so the
+# operator is mailed.
+JOBSUB_ID_MAX_WAIT_SECONDS = 300
 
 # See CONTEXT.md's Status entry for why Held/New/Idle count as in-flight.
 ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
@@ -38,6 +42,11 @@ ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
 # a config knob.
 SUBMISSION_WINDOW = timedelta(hours=72)
 LAUNCH_SOURCE_MAX_WINDOWS = 12
+
+
+class LaunchFailed(RuntimeError):
+    """POMS marked a just-launched Submission LaunchFailed, so it will never
+    get a jobsub_job_id."""
 
 
 class PomsSession:
@@ -55,6 +64,7 @@ class PomsSession:
             self._campaign_stage_id = self.pc.get_campaign_stage_id(
                 self.cfg["experiment"], self.cfg["campaign_name"], self.cfg["campaign_stage_name"]
             )
+            logging.info("campaign_stage_id=%s", self._campaign_stage_id, extra={"campaign_stage_id": self._campaign_stage_id})
         return self._campaign_stage_id
 
     @property
@@ -305,11 +315,24 @@ class PomsSession:
         logging.info("Getting job id...")
         jobsub_job_id = None
         printed = 0
+        deadline = time.monotonic() + JOBSUB_ID_MAX_WAIT_SECONDS
         while jobsub_job_id is None:
+            if time.monotonic() > deadline:
+                logging.warning(
+                    "submission %s has no jobsub_job_id after %ds -- counting it as launched",
+                    submission_id, JOBSUB_ID_MAX_WAIT_SECONDS,
+                    extra={
+                        "failure": "unconfirmed_launch", "submission_id": submission_id,
+                        "detail": f"no jobsub_job_id after {JOBSUB_ID_MAX_WAIT_SECONDS}s",
+                    },
+                )
+                return submission_id
             time.sleep(JOBSUB_ID_POLL_SECONDS)
-            jobsub_job_id = self._get_jobsub_job_id(submission_id)
+            jobsub_job_id, status = self._poll_submission(submission_id)
             if self.cfg.get("follow_launch"):
                 printed = self._print_new_launch_lines(submission_id, printed)
+            if jobsub_job_id is None and status == "LaunchFailed":
+                raise LaunchFailed(f"submission {submission_id} is LaunchFailed in POMS (see its launch log)")
         logging.info("jobsub_job_id=%s", jobsub_job_id)
         return submission_id
 
@@ -325,12 +348,20 @@ class PomsSession:
         return len(lines)
 
     def _get_jobsub_job_id(self, submission_id):
-        """Best-effort lookup of the grid job id for a just-submitted Submission.
-        Routes through _fetch_submission_details() so it's cached immediately."""
+        """Best-effort lookup of the grid job id for a just-submitted Submission."""
+        return self._poll_submission(submission_id)[0]
+
+    def _poll_submission(self, submission_id):
+        """Best-effort (jobsub_job_id, Status name) of a just-submitted
+        Submission; either is None when unknown. Routes through
+        _fetch_submission_details() so the id is cached immediately. The
+        current Status is the last `history` entry, named by `statusmap`."""
         try:
             ok, details = self._fetch_submission_details(submission_id)
         except Exception:
-            return None
+            return None, None
         if not ok:
-            return None
-        return details.get("submission", {}).get("jobsub_job_id")
+            return None, None
+        history = details.get("history") or []
+        status = (details.get("statusmap") or {}).get(str(history[-1].get("status_id"))) if history else None
+        return details.get("submission", {}).get("jobsub_job_id"), status

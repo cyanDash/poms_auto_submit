@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 
+import alert
 import cleanup
 import migration
 import output_definitions
@@ -22,7 +23,7 @@ import state
 import stragglers
 from campaign_snapshot import PRO_ELIGIBLE_ROLE, CampaignSnapshot, no_splits_left
 from poms_client_bootstrap import setup_poms_client_path
-from poms_session import PomsSession
+from poms_session import LaunchFailed, PomsSession
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
@@ -64,6 +65,7 @@ def load_config(path):
     # file holds a value the ini's is ignored.
     cfg["switch"] = state.read(cfg, "switch", parser.getboolean("decision", "switch", fallback=True))
     cfg["last_split"] = state.read(cfg, "last_split", parser.getint("decision", "last_split", fallback=0))
+    cfg["alert"] = alert.Alerter(parser, cfg)
     return cfg
 
 
@@ -102,7 +104,9 @@ def _manage_stragglers(cfg, snapshot, dry_run):
     try:
         stragglers.manage(cfg, snapshot, dry_run=dry_run)
     except OSError:
-        logging.exception("straggler check failed -- continuing with cleanup and recovery")
+        logging.exception(
+            "trailing job check failed -- continuing with cleanup and recovery", extra={"failure": "straggler_failed"},
+        )
 
 
 def infer_output_definitions(cfg, session, dry_run):
@@ -117,27 +121,42 @@ def infer_output_definitions(cfg, session, dry_run):
     try:
         sam = sam_client.get_sam_client(cfg["experiment"])
         output_definitions.get_output_definitions(cfg, session, sam, dry_run=dry_run)
-    except Exception:
+    except Exception as e:
         # Any SAM, POMS or import failure: nothing was learned.
-        logging.exception("output definitions: could not infer them -- will retry next run")
+        logging.exception(
+            "output definitions: could not infer them -- will retry next run",
+            extra={"failure": output_definitions.failure_mode(e)},
+        )
+
+
+SUBMITTED, EXHAUSTED, LAUNCH_FAILED = "submitted", "exhausted", "launch_failed"
 
 
 def submit_plan(cfg, session, plan):
     """Submit each planned slice in order, persisting last_split after each
-    success. Shared with recovery.py; see docs/adr/0012. Returns False if
-    POMS reported the campaign stage exhausted partway through."""
+    one that counts. Shared with recovery.py; see docs/adr/0012. Returns
+    SUBMITTED; EXHAUSTED if POMS reported the campaign stage exhausted partway
+    through; or LAUNCH_FAILED if POMS failed a launch (not counted, so the next
+    run retries it, and the rest of the plan is not tried)."""
     for use_pro in plan:
         session.set_subgroup(use_pro)
-        submission_id = session.submit_next_slice()
+        try:
+            submission_id = session.submit_next_slice()
+        except LaunchFailed as e:
+            logging.error(
+                "%s -- not counted; stopping further slice submissions this run", e,
+                extra={"failure": "launch_failed"},
+            )
+            return LAUNCH_FAILED
         if submission_id is None:
             logging.info(
                 "submit_next_slice returned no submission (campaign stage exhausted) "
                 "-- stopping further slice submissions this run"
             )
-            return False
+            return EXHAUSTED
         cfg["last_split"] += 1
         persist_last_split(cfg, cfg["last_split"])
-    return True
+    return SUBMITTED
 
 
 def run(cfg, dry_run):
@@ -149,7 +168,7 @@ def run(cfg, dry_run):
         snapshot = CampaignSnapshot.take(cfg, session)
     except RuntimeError:
         # Non-2xx HTTP (e.g. expired token); skip this cycle, retry next hour.
-        logging.exception("could not fetch POMS progress -- skipping this run")
+        logging.exception("could not fetch POMS progress -- skipping this run", extra={"failure": "poms_unavailable"})
         return
     plan = snapshot.slices_to_plan()
     if not dry_run:
@@ -176,12 +195,22 @@ def run(cfg, dry_run):
         return
 
     # A launch changes what is in flight, so recovery looks at a fresh snapshot.
-    if not submit_plan(cfg, session, plan):
+    result = submit_plan(cfg, session, plan)
+    if result == EXHAUSTED:
         # POMS ran out of splits before max_splits; infer before recovery
         # can switch the stage to the Recovery Dataset.
+        logging.info(
+            "POMS has no more splits: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],
+            extra={"alert": f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"},
+        )
         infer_output_definitions(cfg, session, dry_run)
         if CampaignSnapshot.take(cfg, session).recovery_ready():
             recovery.evaluate_and_run_recovery(cfg, session)
+    elif result == SUBMITTED and no_splits_left(cfg):
+        logging.info(
+            "max_splits reached: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],
+            extra={"alert": f"max_splits reached: {cfg['last_split']} of {cfg['max_splits']} slices submitted"},
+        )
 
 
 def run_test_launch(cfg, dry_run):
@@ -194,8 +223,11 @@ def run_test_launch(cfg, dry_run):
     if dry_run:
         logging.info("dry-run: would submit 1 test launch")
         return
-    if PomsSession(pc, cfg).submit_next_slice() is None:
-        logging.info("test launch: POMS reports no more splits in this campaign stage")
+    try:
+        if PomsSession(pc, cfg).submit_next_slice() is None:
+            logging.info("test launch: POMS reports no more splits in this campaign stage")
+    except LaunchFailed as e:
+        logging.error("test launch: %s", e, extra={"failure": "launch_failed"})
 
 
 def main():
@@ -221,15 +253,16 @@ def main():
         handlers=handlers,
     )
 
+    cfg["alert"].activate(args.dry_run)
     logging.info("===== poms_auto_submit run start =====")
     try:
         if cfg["test_launch"]:
             try:
-                run_test_launch(cfg, args.dry_run)
+                with cfg["alert"].guard("test launch"):
+                    run_test_launch(cfg, args.dry_run)
             except Exception:
                 logging.exception("test launch failed")
-                return 1
-            return 0
+            return cfg["alert"].finish()
 
         if not cfg["switch"]:
             logging.info("switch is off in %s, skipping this run", cfg["state_file"])
@@ -241,15 +274,15 @@ def main():
             return 0
 
         try:
-            run(cfg, args.dry_run)
+            with cfg["alert"].guard("run"):
+                run(cfg, args.dry_run)
         except Exception:
             logging.exception("poms_auto_submit run failed")
-            return 1
         finally:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
             lock_fh.close()
 
-        return 0
+        return cfg["alert"].finish()
     finally:
         logging.info("===== poms_auto_submit run end =====")
 

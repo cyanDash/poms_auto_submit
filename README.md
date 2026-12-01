@@ -270,13 +270,13 @@ crontab -e
 And paste the following script:
 ```cron
 SHELL=/bin/bash
-0 * * * * cd /path/to/poms_auto_submit && git checkout -q main && source setup.sh && ./scripts/poms_auto_submit.py -c /path/to/config/file
+0 * * * * cd /path/to/poms_auto_submit && git checkout -q main && { source setup.sh && ./scripts/poms_auto_submit.py -c /path/to/config/file; } &>> /path/to/cron.out
 ```
 Make appropriate changes for the file paths. You now have a crontab installed that runs at the first minute of every hour.
 
-Check the logs on a daily basis during the campaign to notice errors.
+Keep `&>> /path/to/cron.out`. The script logs to `logs/<campaign_name>/poms_auto_submit.log` and mails an alert when a run fails (see `[email]` in `configs/config.ini` and docs/adr/0025), but both only start once the config is read. A bad ini, a missing Python module or a traceback at start-up reaches only stderr, so `cron.out` is where to look when a run did nothing. Redirect `source setup.sh` as well: it prints a few lines on every run, and cron mails any output that is not redirected.
 
-Make sure to delete the crontab at the end of your campaign.
+The alert mail does not depend on cron: it goes to `[email] to` in the ini. Set up the crontab only after a manual run with `--dry-run` works, since a bad ini is a setup error the alert mail cannot report.
 
 ## Branches for special campaigns
 

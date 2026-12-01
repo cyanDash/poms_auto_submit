@@ -61,6 +61,14 @@ class OutputDefinitionsError(RuntimeError):
     """The output definitions could not be inferred; nothing was recorded."""
 
 
+def failure_mode(error):
+    """The alert failure mode (alert.MODES) of an exception from inferring or
+    reading Output Definitions: the inference failed, SAM failed, or a bug."""
+    if isinstance(error, OutputDefinitionsError):
+        return "output_definitions"
+    return "sam_error" if sam_client.is_sam_error(error) else "crash"
+
+
 def recorded_output_definitions(cfg):
     """The Output Definitions the State File holds as [{name, depth}]; empty
     when the section is unfilled or an old flat list of names. Only reads."""

@@ -12,7 +12,7 @@ import migration
 import state
 from campaign_snapshot import CampaignSnapshot
 from cleanup import run_cleanup
-from helpers import duplicated_campaign, make_cfg
+from helpers import alert_events, duplicated_campaign, failure_modes, make_cfg
 
 HOSTS = migration.HOSTS
 DEFS = ["x_reco1_sbnd", "x_caf_sbnd", "x_flatcaf_sbnd"]
@@ -528,3 +528,91 @@ def test_job_refuses_an_already_claimed_definition(tmp_path):
     assert result.returncode != 0
     assert os.readlink(f"{log}.claim") == "other.host"
     assert not log.exists()
+
+
+# --- alerts: failures and the everything-done mail ---
+
+def test_everything_done_is_mailed_when_the_last_definition_is_verified_before_the_switch_goes_off(tmp_path, caplog):
+    caplog.set_level("INFO")
+    cfg = make_migration_cfg(tmp_path, ["d1"])
+    ssh = FakeSsh()
+    advance(cfg, ssh)
+    assert alert_events(caplog) == []
+    finish(cfg, "d1")
+
+    advance(cfg, ssh)
+
+    assert alert_events(caplog) == ["everything done: migration verified, switch turning off"]
+    assert state.read(cfg, "switch") is False
+
+
+def test_cleanup_with_migration_on_does_not_mail_everything_done(tmp_path, caplog):
+    caplog.set_level("INFO")
+    cfg = make_migration_cfg(tmp_path, ["x_reco1_sbnd", "x_larcvreco1_sbnd"])
+    state.write(cfg, "cleanup", {})
+
+    run_cleanup(cfg, None, sam=duplicated_campaign())
+
+    assert alert_events(caplog) == []
+
+
+def test_a_failed_definition_is_a_migration_failure(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path, ["d1"])
+    ssh = FakeSsh()
+    advance(cfg, ssh)
+    finish(cfg, "d1", "Finished x exit=1\n")
+
+    advance(cfg, ssh)
+
+    assert set(failure_modes(caplog)) == {"migration_failed"}
+
+
+def test_a_missing_kerberos_ticket_is_a_migration_failure(tmp_path, caplog):
+    def no_ticket():
+        raise migration.TicketError("kinit failed")
+
+    migration.advance(make_migration_cfg(tmp_path), ssh=FakeSsh(), ticket_factory=no_ticket, sbnd=Counts(), sbn=Counts())
+
+    assert failure_modes(caplog) == ["migration_failed"]
+
+
+def test_a_non_sbnd_experiment_is_a_migration_failure(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path)
+    cfg["experiment"] = "icarus"
+
+    advance(cfg, FakeSsh())
+
+    assert failure_modes(caplog) == ["migration_failed"]
+
+
+def test_no_recorded_output_definitions_is_an_output_definitions_failure(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path)
+    state.write(cfg, "output_definitions", [])
+
+    advance(cfg, FakeSsh())
+
+    assert failure_modes(caplog) == ["output_definitions"]
+
+
+def test_a_definition_held_on_scratch_is_a_migration_held_event(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path, ["d1"])
+
+    advance(cfg, FakeSsh(), sbnd=Counts(paths={"d1": [[SCRATCH]]}))
+
+    assert failure_modes(caplog) == ["migration_held"]
+
+
+def test_a_sam_error_checking_locations_is_a_sam_failure(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path, ["d1"])
+
+    advance(cfg, FakeSsh(), sbnd=Counts(locate_error=OSError("SAM down")))
+
+    assert failure_modes(caplog) == ["sam_error"]
+
+
+def test_migration_without_cleanup_is_a_migration_failure(tmp_path, caplog):
+    cfg = make_migration_cfg(tmp_path)
+    cfg.update(do_cleanup=False, max_splits=5, last_split=5)
+
+    assert CampaignSnapshot(cfg, [{"submission_id": 1}], lambda *a: None).migration_ready() is False
+    assert failure_modes(caplog) == ["migration_failed"]

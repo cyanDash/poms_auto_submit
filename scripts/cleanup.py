@@ -47,10 +47,14 @@ def run_cleanup(cfg, session, sam=None, dry_run=False):
         logging.error(
             "cleanup: verification failed for %d input(s): %s -- %s",
             len(result["bad_inputs"]), ", ".join(sorted(result["bad_inputs"])), RETRY_NOTE,
+            extra={"failure": "cleanup_failed", "detail": f"verification failed for {len(result['bad_inputs'])} input(s)"},
         )
         return False
     if result["failure"]:
-        logging.error("cleanup: failed (%s) -- %s", result["failure"]["error"], RETRY_NOTE)
+        logging.error(
+            "cleanup: failed (%s) -- %s", result["failure"]["error"], RETRY_NOTE,
+            extra={"failure": "cleanup_failed", "detail": str(result["failure"]["error"])[:120]},
+        )
         return False
     if dry_run:
         logging.info("dry-run: plan written to %s -- nothing retired, switch left on", result["plan_path"])
@@ -59,6 +63,10 @@ def run_cleanup(cfg, session, sam=None, dry_run=False):
     if cfg.get("do_migration"):
         logging.info("cleanup: done and verified -- switch stays on for the SBN migration")
         return True
+    logging.info(
+        "cleanup: verified -- everything is done",
+        extra={"alert": "everything done: cleanup verified, switch turning off"},
+    )
     persist_switch(cfg, False)
     cfg["switch"] = False
     logging.info("cleanup: done and verified -- switch turned off")

@@ -43,6 +43,9 @@ _Avoid_: confusing with this script's own `--dry-run` flag, which skips calling 
 **Input Dataset**:
 The SAM dataset of fcl files a campaign stage consumes as input, dividing its total work into batches. Even a campaign generating events entirely from scratch (no real input data) still builds one under production convention: each fcl file has no event data, just a run/subrun/event-number baked in, which the stage's executables read as that batch's identity. This is why `production`-role campaigns always have an Input Dataset and `analysis`-role campaigns typically don't.
 
+**Launch failure**:
+POMS accepts a `launch_jobs` call and then sets the Submission to `LaunchFailed`, so it never gets a `jobsub_job_id`. `PomsSession.submit_next_slice()` raises `LaunchFailed` as soon as it sees the Status; the slice is not counted and the next run retries it (see docs/adr/0026).
+
 **Straggler**:
 A Submission in the window with 50 or fewer unfinished jobs once no splits are left. "Unfinished" is `DAG_NodesTotal - DAG_NodesDone - DAG_NodesFailed`, so a failed job counts as leaving the unfinished set. Tracked run to run so a Straggler that stops making progress can be removed before recovery (see docs/adr/0018).
 _Avoid_: Held Submission (a Straggler is judged by progress, not by Status).
@@ -73,6 +76,10 @@ _Avoid_: keeper, best file.
 
 **Campaign Type** (`data` / `mc`):
 Not a POMS field — inferred by `scripts/run_recovery.sh` from whether the Input Dataset's first file's name contains `data_EventBuilder`. A `data` campaign's Recovery Dataset gets prestaged from tape before its recovery slice is submitted; an `mc` (Monte Carlo) campaign's files were never written to tape from a detector, so prestaging is skipped.
+
+**Alerter**:
+The one module (`scripts/alert.py`) that mails the operator and turns a run's handled failures into its exit code. Built once per config as `cfg["alert"]` from the ini's `[email] to` (no section, key or value means no mail; a `--dry-run` never mails or records streaks). A script calls `activate`, wraps its run in `guard(name)` and returns `finish()`. Modules that must not import it (PomsSession, recovery, cleanup, stragglers) log with `extra={"failure": mode, "detail": text}` using a mode from `alert.MODES` (each has an exit code and a streak threshold: notified at once, or only after 3 runs in a row), or `extra={"alert": subject}` for a milestone; `extra={"campaign_stage_id": id}` is kept for the POMS link. The root logger must be at INFO or lower. The mail names the Campaign, links the Submission or Campaign Stage and carries the log from the previous run's start marker (see docs/adr/0025).
+_Avoid_: notifier, mailer.
 
 **Role**:
 An experiment member's submission privilege level in POMS, held in `cfg["role"]`. `analysis` is the default every experiment member has. `production` is a restricted privilege held only by people trusted to run submissions that produce datasets for the whole experiment to use — it carries priority (see Subgroup) and is the convention under which an Input Dataset always gets built (see Input Dataset). `poms_auto_submit` fixes `cfg["role"]` to `production`: it only ever runs as the `sbndpro` account, whose managed token is pinned to that role (see docs/adr/0004-run-as-sbndpro-with-managed-tokens.md).

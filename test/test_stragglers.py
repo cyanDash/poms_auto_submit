@@ -1,6 +1,7 @@
 """Straggler tracking and condor_rm removal; see docs/adr/0018."""
 
 import json
+from helpers import failure_modes
 import logging
 
 import stragglers
@@ -80,7 +81,7 @@ def test_third_stalled_run_removes_once_with_job_id_and_drops_record(tmp_path, c
         env.run({"1@s": live(50)})
     assert env.removed == ["1@s"]
     assert env.records() == {}
-    assert any("removed stalled Straggler" in r.getMessage() and "unfinished=50" in r.getMessage() for r in caplog.records)
+    assert any("removed stalled trailing job" in r.getMessage() and "unfinished=50" in r.getMessage() for r in caplog.records)
 
 
 def test_failed_removal_keeps_record_and_retries(tmp_path):
@@ -171,3 +172,13 @@ def test_removed_submission_no_longer_blocks_recovery_gate(tmp_path):
     env = Env(tmp_path)
     removed_dag = Progress("finished", 40.0, 30)  # JobStatus=3 after condor_rm
     assert CampaignSnapshot(env.cfg, [dict(entry(1), status="Located")], lambda e, j: removed_dag).any_still_running() is False
+
+
+def test_a_failed_removal_is_a_straggler_failure(tmp_path, caplog):
+    env = Env(tmp_path)
+    env.remove_result = False
+    env.run({"1@s": live(10)})
+    for _ in range(4):
+        env.run({"1@s": live(10)})
+
+    assert set(failure_modes(caplog)) == {"straggler_failed"}
