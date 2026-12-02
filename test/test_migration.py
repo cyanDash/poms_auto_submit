@@ -545,7 +545,7 @@ def _run_job(tmp_path, htgettoken_rc=0):
     _fake_bin(bin_dir, "hostname", "echo gpvm.test\n")
     refresh_pid = tmp_path / "refresh.pid"
     (mirror / "refresh_token_loop.sh").write_text(f"echo $$ > {refresh_pid}.tmp; mv {refresh_pid}.tmp {refresh_pid}; sleep 30\n")
-    (mirror / "run_migration_container.sh").write_text(
+    (mirror / "run_migration.sh").write_text(
         f'until [ -s {refresh_pid} ]; do sleep 0.05; done; echo "$1 ran" >> "$2"\n'
     )
     log = tmp_path / "d1.log"
@@ -746,8 +746,10 @@ elif command == "list-files":
         wanted = dim[len("file_name "):].split(",")
         have = state["in_sbn"] if experiment == "sbn" else files
         print("\\n".join(n for n in wanted if n in have))
-    elif dim.endswith("and sbn.migrate 0,1,2"):
-        print("\\n".join(f for f in files if migrate.get(f) in (0, 1, 2)))
+    elif dim.endswith("and sbn.migrate 0"):
+        print("\\n".join(f for f in files if migrate.get(f) == 0))
+    elif dim.endswith("and sbn.migrate 1,2"):
+        print("\\n".join(f for f in files if migrate.get(f) in (1, 2)))
     elif dim.endswith("minus sbn.migrate 0"):
         print("\\n".join(f for f in files if migrate.get(f) != 0))
     else:
@@ -756,34 +758,44 @@ else:
     sys.exit("unexpected command: " + command)
 '''
 
-# Stands in for the two mirror scripts: the first mirrors every file except those in "skip".
+# Stands in for the two mirror scripts: the parallel one mirrors the files of its own process
+# (by position, K of N) except those in "skip"; process "fail_process" exits 1.
 FAKE_PYTHON = '''#!{python}
-import json, os, sys
+import fcntl, json, os, sys
 path = os.environ["FAKE_SAM"]
-state = json.load(open(path))
-script = os.path.basename(sys.argv[1])
-open(path + ".calls", "a").write("python " + script + "\\n")
-if script == "migrate_sam_files_drop_parents.py":
-    for f in state["files"]:
-        if f not in state.get("skip", []):
-            state["in_sbn"].append(f)
-            state["migrate"][f] = 9 if f in state.get("wrong_flag", []) else 0
-    json.dump(state, open(path, "w"))
+args = sys.argv[1:]
+script = os.path.basename(next(a for a in args if a.endswith(".py")))
+process = args[args.index("--process") + 1] if "--process" in args else "0/1"
+k, n = (int(x) for x in process.split("/"))
+open(path + ".calls", "a").write("python %s %s\\n" % (script, process))
+if script == "migrate_sam_files_parallel.py":
+    print("Checking metadata for file x")
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.load(open(path))
+        if state.get("fail_process") == k:
+            sys.exit(1)
+        for i, f in enumerate(state["files"]):
+            if i % n == k and f not in state.get("skip", []):
+                state["in_sbn"].append(f)
+                state["migrate"][f] = 9 if f in state.get("wrong_flag", []) else 0
+        json.dump(state, open(path, "w"))
 '''
 
 
-def run_definition_script(tmp_path, files, in_sbn=(), migrate=None, skip=(), wrong_flag=()):
+def run_definition_script(tmp_path, files, in_sbn=(), migrate=None, skip=(), wrong_flag=(), env_extra=None, fail_process=None):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     sam = tmp_path / "sam.json"
     sam.write_text(__import__("json").dumps({
         "files": list(files), "in_sbn": list(in_sbn), "migrate": migrate or {},
-        "skip": list(skip), "wrong_flag": list(wrong_flag),
+        "skip": list(skip), "wrong_flag": list(wrong_flag), "fail_process": fail_process,
     }))
-    for name, body in (("samweb", FAKE_SAMWEB), ("python", FAKE_PYTHON)):
+    for name, body in (("samweb", FAKE_SAMWEB), ("python3", FAKE_PYTHON)):
         _fake_bin(bin_dir, name, "")
         (bin_dir / name).write_text(body.format(python=sys.executable))
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MIRROR_DIR": str(tmp_path), "FAKE_SAM": str(sam)}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MIRROR_DIR": str(tmp_path), "FAKE_SAM": str(sam),
+           **(env_extra or {})}
     script = os.path.join(os.path.dirname(migration.__file__), "MIRROR_SCRIPTS", "migrate_definition.sh")
     work = tmp_path / "work"
     work.mkdir()
@@ -804,7 +816,8 @@ def test_a_clean_definition_is_mirrored_and_its_log_passes_the_orchestrators_che
     assert result.returncode == 0, result.stdout
     assert "Done Mirroring Dataset!!!!" in result.stdout
     assert not any(error in result.stdout for error in migration.LOG_ERRORS)
-    assert "python migrate_sam_files_drop_parents.py" in calls and "python migrate_sam_definitions.py" in calls
+    assert sorted(c for c in calls if "parallel" in c) == [f"python migrate_sam_files_parallel.py {k}/4" for k in range(4)]
+    assert "python migrate_sam_definitions.py 0/1" in calls
 
 
 def test_the_checks_make_a_few_queries_not_one_per_file(tmp_path):
@@ -816,23 +829,53 @@ def test_the_checks_make_a_few_queries_not_one_per_file(tmp_path):
     sbn_queries = [c for c in calls if c.startswith("-e sbn list-files")]
     assert len(sbn_queries) == 6  # 3 batches of 200, 200 and 50 files, before and after
     assert not any("count-files" in c or "get-metadata" in c for c in calls)
-    assert len(calls) < 20
+    assert len(calls) < 25  # the queries, plus the 4 mirror processes and the definition script
 
 
-def test_a_file_already_in_sbn_stops_it_before_the_mirror_scripts_run(tmp_path):
+def test_files_a_stopped_job_left_in_sbn_do_not_stop_the_job(tmp_path):
     result, calls = run_definition_script(tmp_path, FILES, in_sbn=["f2.root"])
 
+    assert result.returncode == 0, result.stdout
+    assert "1 file(s) already in SBN but not flagged" in result.stdout
+    assert "File already exists" not in result.stdout
+
+
+def test_more_unflagged_files_in_sbn_than_a_stopped_job_can_leave_stop_the_job(tmp_path):
+    files = [f"f{i}.root" for i in range(450)]
+
+    result, calls = run_definition_script(tmp_path, files, in_sbn=files[:401])
+
     assert result.returncode == 1
-    assert "File already exists in SBN -> f2.root" in result.stdout
+    assert "File already exists in SBN -> f" in result.stdout
+    assert "... and 351 more (401 in all)" in result.stdout
     assert not any(c.startswith("python") for c in calls)
 
 
-def test_a_file_with_sbn_migrate_set_stops_it_before_the_mirror_scripts_run(tmp_path):
-    result, calls = run_definition_script(tmp_path, FILES, migrate={"f3.root": 1})
+def test_a_file_flagged_migrated_but_missing_from_sbn_stops_the_job(tmp_path):
+    result, calls = run_definition_script(tmp_path, FILES, migrate={"f1.root": 0})
 
     assert result.returncode == 1
-    assert "sbn.migrate is not null for file -> f3.root" in result.stdout
+    assert "File flagged migrated but not in SBN -> f1.root" in result.stdout
     assert not any(c.startswith("python") for c in calls)
+
+
+def test_a_file_with_sbn_migrate_1_or_2_stops_the_job_before_the_mirror_scripts_run(tmp_path):
+    result, calls = run_definition_script(tmp_path, FILES, migrate={"f3.root": 2})
+
+    assert result.returncode == 1
+    assert "sbn.migrate is 1 or 2 for file -> f3.root" in result.stdout
+    assert not any(c.startswith("python") for c in calls)
+
+
+def test_a_rerun_after_a_stopped_job_completes_the_definition(tmp_path):
+    files = [f"f{i}.root" for i in range(20)]
+    done = {f: 0 for f in files[:8]}
+
+    result, calls = run_definition_script(tmp_path, files, in_sbn=files[:8] + files[8:10], migrate=done)
+
+    assert result.returncode == 0, result.stdout
+    assert "2 file(s) already in SBN but not flagged" in result.stdout
+    assert "File not mirrored" not in result.stdout and "field error" not in result.stdout
 
 
 def test_a_file_that_did_not_arrive_in_sbn_is_reported_the_way_the_orchestrator_reads(tmp_path):
@@ -859,6 +902,70 @@ def test_many_offending_files_are_counted_not_all_named(tmp_path):
     assert "File not mirrored:  -> ... and 70 more (120 in all)" in result.stdout
 
 
+def test_the_processes_split_the_files_and_every_file_is_mirrored_once(tmp_path):
+    files = [f"f{i}.root" for i in range(20)]
+
+    result, calls = run_definition_script(tmp_path, files)
+
+    assert result.returncode == 0, result.stdout
+    assert "File not mirrored" not in result.stdout
+    assert all(line.startswith("[p") for line in result.stdout.splitlines() if "Checking metadata" in line)
+    assert len([l for l in result.stdout.splitlines() if l.startswith("[p")]) == 4
+
+
+@pytest.mark.parametrize("asked, used", [("2", 2), ("1", 1), ("4", 4), ("9", 4), ("0", 4), ("many", 4)])
+def test_the_number_of_processes_is_capped_at_four(tmp_path, asked, used):
+    result, calls = run_definition_script(tmp_path, FILES, env_extra={"MIGRATE_PROCESSES": asked})
+
+    assert result.returncode == 0, result.stdout
+    assert len([c for c in calls if "parallel" in c]) == used
+
+
+def test_a_failing_process_fails_the_job_before_the_post_checks(tmp_path):
+    result, calls = run_definition_script(tmp_path, FILES, fail_process=2)
+
+    assert result.returncode == 1
+    assert "A mirror process failed" in result.stdout
+    assert "Done Mirroring Dataset!!!!" not in result.stdout
+    assert not any("definitions" in c for c in calls)
+
+
+# --- progress in the hourly log ---
+
+def _log_with_progress(tmp_path, flagged, listed):
+    log = tmp_path / "d1.log"
+    log.write_text("Checking locations\n" + "[p0] Setting parameter sbn.migrate to 0 in source database\n" * flagged)
+    (tmp_path / "d1.list").write_text("".join(f"f{i}.root\n" for i in range(listed)))
+    return str(log)
+
+
+def test_progress_is_the_flagged_files_over_the_definitions_file_count(tmp_path):
+    assert migration._describe_progress(_log_with_progress(tmp_path, 1, 8)) == " (12.5%, 1 of 8 files)"
+    assert migration._describe_progress(_log_with_progress(tmp_path, 47268, 100866)).startswith(" (46.9%, 47,268 of 100,866")
+
+
+def test_no_progress_is_shown_before_the_first_file_or_without_a_list(tmp_path):
+    assert migration._describe_progress(_log_with_progress(tmp_path, 0, 8)) == ""
+    assert migration._describe_progress(str(tmp_path / "missing.log")) == ""
+    (tmp_path / "d1.list").unlink()
+    assert migration._describe_progress(str(tmp_path / "d1.log")) == ""
+
+
+def test_the_hourly_log_line_for_a_running_job_shows_its_percentage(tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    cfg = make_migration_cfg(tmp_path, ["d1"])
+    ssh = FakeSsh()
+    advance(cfg, ssh)
+    log = records(cfg)["d1"]["log"]
+    open(log, "w").write("Setting parameter sbn.migrate to 0\n" * 3)
+    open(os.path.splitext(log)[0] + ".list", "w").write("a\nb\nc\nd\n")
+
+    advance(cfg, ssh)
+
+    assert "d1: still running on " in caplog.text and "(75.0%, 3 of 4 files)" in caplog.text
+
+
 # --- the mirror scripts live in this repo ---
 
 SCRIPTS = os.path.dirname(migration.__file__)
@@ -869,8 +976,8 @@ def test_the_job_runs_the_mirror_scripts_in_this_repo_by_default():
     text = open(os.path.join(SCRIPTS, "run_migration_job.sh")).read()
 
     assert 'MIRROR_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/MIRROR_SCRIPTS' in text
-    for name in ("run_migration_container.sh", "refresh_token_loop.sh", "migrate_definition.sh",
-                 "SBND2026A_scripts/migrate_sam_files_drop_parents.py", "SBND2026A_scripts/migrate_sam_definitions.py"):
+    for name in ("run_migration.sh", "env.sh", "refresh_token_loop.sh", "migrate_definition.sh",
+                 "migrate_sam_files_parallel.py", "SBND2026A_scripts/migrate_sam_definitions.py"):
         assert os.path.exists(os.path.join(MIRROR_SCRIPTS, name)), name
 
 
@@ -883,12 +990,35 @@ def test_no_script_still_runs_anything_from_the_old_mirror_directory():
         assert not any("sbnd_to_sbn_mirror" in l for l in code), name
 
 
-def test_the_container_script_works_in_the_logs_directory_and_runs_the_script_beside_it():
-    text = open(os.path.join(MIRROR_SCRIPTS, "run_migration_container.sh")).read()
+def test_the_job_runs_on_the_host_python3_and_the_pinned_samweb_client_not_in_a_container():
+    code = {name: open(os.path.join(MIRROR_SCRIPTS, name)).read()
+            for name in ("run_migration.sh", "env.sh", "migrate_definition.sh")}
 
-    assert 'work="$(dirname "$log")"' in text
-    assert "--pwd ${work}" in text and "cd ${work};" in text
-    assert "bash ${scripts}/migrate_definition.sh" in text
+    assert "sam_web_client/v3_6/NULL" in code["env.sh"] and "PYTHONPATH" in code["env.sh"]
+    assert 'source "${here}/env.sh"' in code["run_migration.sh"]
+    assert 'cd "$(dirname "$log")"' in code["run_migration.sh"]
+    assert not any(word in text for text in code.values() for word in ("apptainer", "setup_SBND2026A", "mrbsetenv"))
+    assert not [l for l in code["migrate_definition.sh"].splitlines() if l.strip().startswith("python ")]
+    assert not os.path.exists(os.path.join(MIRROR_SCRIPTS, "run_migration_container.sh"))
+
+
+def test_run_migration_logs_the_job_and_ends_with_the_finished_line_the_orchestrator_reads(tmp_path):
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    for name in ("run_migration.sh", "env.sh"):
+        (mirror / name).write_text(open(os.path.join(MIRROR_SCRIPTS, name)).read())
+    (mirror / "migrate_definition.sh").write_text('echo "ran $1 in $(pwd)"\n[ "$1" = bad ] && exit 3\nexit 0\n')
+    work = tmp_path / "logs"
+    work.mkdir()
+
+    for definition, code in (("d1", 0), ("bad", 3)):
+        log = work / f"{definition}.log"
+        subprocess.run(["bash", str(mirror / "run_migration.sh"), definition, str(log)],
+                       stdout=subprocess.DEVNULL, timeout=20)
+        text = log.read_text()
+        assert f"ran {definition} in {work}" in text
+        assert migration.FINISHED_RE.match(text.splitlines()[-1])
+        assert text.splitlines()[-1].endswith(f"exit={code}")
 
 
 def test_the_log_names_each_definition_and_host_without_paths_or_loads(tmp_path, caplog):

@@ -21,4 +21,4 @@ setsid bash "${mirror}/refresh_token_loop.sh" >> "${log}.token" 2>&1 &
 refresh_pid=$!
 trap 'kill -- "-${refresh_pid}" 2> /dev/null' EXIT
 
-bash "${mirror}/run_migration_container.sh" "$definition" "$log"
+bash "${mirror}/run_migration.sh" "$definition" "$log"

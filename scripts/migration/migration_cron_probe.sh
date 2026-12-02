@@ -14,12 +14,12 @@ mkdir -p "$(dirname "$LOG")"
 read -r -d '' REMOTE <<EOF
 echo "user \$(id -un) on \$(hostname -f)"
 bad=0
-for tool in screen htgettoken; do
+for tool in screen htgettoken python3; do
   command -v "\$tool" > /dev/null && echo "  ok      \$tool" || { echo "  MISSING \$tool"; bad=1; }
 done
-for f in /cvmfs/oasis.opensciencegrid.org/mis/apptainer/current/bin/apptainer \
-  $MIRROR/migrate_definition.sh $MIRROR/run_migration_container.sh $MIRROR/refresh_token_loop.sh \
-  "\$HOME/setup_SBND2026A.sh" "/tmp/vt_u\$(id -u)-sbnd_production"; do
+for f in /cvmfs/fermilab.opensciencegrid.org/products/common/prd/sam_web_client/v3_6/NULL/bin/samweb \
+  $MIRROR/migrate_definition.sh $MIRROR/refresh_token_loop.sh \
+  "/tmp/vt_u\$(id -u)-sbnd_production"; do
   [ -r "\$f" ] && echo "  ok      \$f" || { echo "  MISSING \$f"; bad=1; }
 done
 [ -w $MIRROR ] && echo "  ok      $MIRROR writable" || { echo "  MISSING write access to $MIRROR"; bad=1; }

@@ -36,6 +36,7 @@ JOB_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_migra
 SCRATCH_PATH = "/scratch/"
 LOG_ERRORS = ("File not mirrored", "sbn.migrate field error")
 LOG_DONE = "Done Mirroring Dataset!!!!"
+LOG_FLAGGED = "Setting parameter sbn.migrate to 0"
 FINISHED_RE = re.compile(r"^Finished .* exit=(\d+)\s*$")
 
 RUNNING = "running"
@@ -145,6 +146,28 @@ def _read_outcome(path):
     return exit_code is not None, exit_code, saw_done, saw_error
 
 
+def _progress(path):
+    """Files flagged migrated so far and the definition's file count (None until the
+    job has written its file list), read from the job log and the list beside it."""
+    flagged = total = None
+    try:
+        with open(path, errors="replace") as f:
+            flagged = sum(LOG_FLAGGED in line for line in f)
+        with open(os.path.splitext(path)[0] + ".list", errors="replace") as f:
+            total = sum(1 for line in f if line.strip())
+    except FileNotFoundError:
+        pass
+    return flagged, total
+
+
+def _describe_progress(path):
+    """' (42.3%, 42,677 of 100,866 files)', or '' while the job has nothing to report."""
+    flagged, total = _progress(path)
+    if not flagged or not total:
+        return ""
+    return f" ({100 * flagged / total:.1f}%, {flagged:,} of {total:,} files)"
+
+
 def _verify(definition, exit_code, saw_done, saw_error, sbnd, sbn):
     """DONE or FAILED, or RUNNING when SAM could not be asked."""
     if exit_code != 0 or not saw_done or saw_error:
@@ -232,7 +255,7 @@ def _poll(definition, record, ssh, sbnd, sbn):
     if alive is None:
         logging.warning("migration: %s: could not reach %s -- will check next run", definition, owner)
     else:
-        logging.info("migration: %s: still running on %s", definition, owner)
+        logging.info("migration: %s: still running on %s%s", definition, owner, _describe_progress(record["log"]))
     return record
 
 
