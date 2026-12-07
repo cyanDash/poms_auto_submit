@@ -47,7 +47,7 @@ The SAM dataset of fcl files a campaign stage consumes as input, dividing its to
 POMS accepts a `launch_jobs` call and then sets the Submission to `LaunchFailed`, so it never gets a `jobsub_job_id`. `PomsSession.submit_next_slice()` raises `LaunchFailed` as soon as it sees the Status; the slice is not counted and the next run retries it (see docs/adr/0026).
 
 **Straggler**:
-A Submission in the window with 50 or fewer unfinished jobs once no splits are left. "Unfinished" is `DAG_NodesTotal - DAG_NodesDone - DAG_NodesFailed`, so a failed job counts as leaving the unfinished set. Tracked run to run so a Straggler that stops making progress can be removed before recovery (see docs/adr/0018). It is removed only when a recovery follows (`do_recovery` on, recovery not yet handled); otherwise it is left running and the operator is mailed after 6 runs without progress (docs/adr/0039).
+A Submission in the window with 50 or fewer unfinished jobs once no splits are left. "Unfinished" is `DAG_NodesTotal - DAG_NodesDone - DAG_NodesFailed`, so a failed job counts as leaving the unfinished set. Tracked run to run so a Straggler that stops making progress can be removed before recovery (see docs/adr/0018). It is removed only when a recovery follows (`do_recovery` on, recovery not yet handled); otherwise it is left running and the operator is mailed once, after 6 runs without progress (docs/adr/0039).
 _Avoid_: Held Submission (a Straggler is judged by progress, not by Status).
 
 **Stagger count**:

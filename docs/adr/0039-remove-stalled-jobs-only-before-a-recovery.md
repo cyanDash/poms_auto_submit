@@ -18,8 +18,9 @@ were lost.
 - Otherwise they are still tracked, never removed, and a run counts as
   stalled only when no job finished since the previous run (not ADR-0018's
   drop of 5, which a tail of 4 or fewer long jobs can never make, and which
-  would call one finished job "no progress"). Each stalled run is a `stalled_jobs` failure (exit code 24); the
-  mail goes out after 6 runs in a row and asks whether to stop the
+  would call one finished job "no progress"). After 6 stalled runs in a row the Submission is a `stalled_jobs`
+  failure (exit code 24), mailed at once and only once per Submission (the
+  Straggler record is marked `reported`); the mail asks whether to stop the
   Submission. The text says "no job progress for the last N hours", counted
   from the record's `last_progress` (or `first_tracked` for older records),
   and does not use the word Straggler.

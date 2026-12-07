@@ -55,8 +55,8 @@ MODES = {
     "straggler_failed": Mode(22, 3, "trailing job removal failed"),
     # Expected for a while (files only on scratch until moved), so a day of hourly runs.
     "migration_held": Mode(23, 24, "SBN migration waiting"),
-    # A Submission with no job progress when no recovery follows; left running for the operator (ADR-0039).
-    "stalled_jobs": Mode(24, 6, "no job progress"),
+    # A Submission with no job progress for 6 runs when no recovery follows; mailed once per Submission (ADR-0039).
+    "stalled_jobs": Mode(24, None, "no job progress"),
 }
 
 

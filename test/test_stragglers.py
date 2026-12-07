@@ -208,16 +208,21 @@ def test_without_a_recovery_to_follow_a_stalled_submission_is_never_removed(tmp_
     assert env.records()["1"]["stagger_count"] == 7
 
 
-def test_without_a_recovery_to_follow_each_stalled_run_is_a_stalled_jobs_failure(tmp_path, caplog):
+def stalled_details(caplog):
+    return [r.detail for r in caplog.records if getattr(r, "failure", None) == "stalled_jobs"]
+
+
+def test_without_a_recovery_to_follow_the_sixth_stalled_run_is_one_stalled_jobs_failure(tmp_path, caplog):
     env = Env(tmp_path)
     with caplog.at_level(logging.INFO):
-        env.run({"1@s": live(45)}, may_remove=False, now=hours(0))
+        for n in range(6):
+            env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
         assert failure_modes(caplog) == []
-        env.run({"1@s": live(45)}, may_remove=False, now=hours(1))
-        env.run({"1@s": live(45)}, may_remove=False, now=hours(2))
-    assert failure_modes(caplog) == ["stalled_jobs", "stalled_jobs"]
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(6))
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(7))
+    assert failure_modes(caplog) == ["stalled_jobs"]
     noted = [r for r in caplog.records if getattr(r, "failure", None) == "stalled_jobs"]
-    assert all(r.submission_id == 1 for r in noted)
+    assert noted[0].submission_id == 1
 
 
 def test_the_stalled_jobs_detail_names_the_hours_without_progress_and_asks_to_stop(tmp_path, caplog):
@@ -225,23 +230,32 @@ def test_the_stalled_jobs_detail_names_the_hours_without_progress_and_asks_to_st
     with caplog.at_level(logging.INFO):
         env.run({"1@s": live(50)}, may_remove=False, now=hours(0))
         env.run({"1@s": live(45)}, may_remove=False, now=hours(1))  # progress
-        env.run({"1@s": live(45)}, may_remove=False, now=hours(2))
-        env.run({"1@s": live(45)}, may_remove=False, now=hours(4))
-    detail = [r.detail for r in caplog.records if getattr(r, "failure", None) == "stalled_jobs"][-1]
-    assert detail == "submission 1: 45 job(s) with no progress for the last 3 hour(s). Stop the submission?"
-    assert "straggler" not in detail.lower() and "trailing" not in detail.lower()
+        for n in range(2, 8):
+            env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
+    assert stalled_details(caplog) == ["submission 1: 45 job(s) with no progress for the last 6 hour(s). Stop the submission?"]
+    assert "straggler" not in stalled_details(caplog)[0].lower()
+
+
+def test_the_stalled_jobs_failure_is_noted_only_once_per_submission(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        for n in range(7):
+            env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
+        env.run({"1@s": live(40)}, may_remove=False, now=hours(7))  # progress
+        for n in range(8, 16):
+            env.run({"1@s": live(40)}, may_remove=False, now=hours(n))
+    assert failure_modes(caplog) == ["stalled_jobs"]
 
 
 def test_a_record_from_before_last_progress_was_kept_counts_from_first_tracked(tmp_path, caplog):
     (tmp_path / "state.json").write_text(json.dumps({"stragglers": {"1": {
-        "current_unfinished": 45, "expected_unfinished": 40, "stagger_count": 1,
-        "first_tracked": hours(0).isoformat(timespec="seconds"), "updated": hours(1).isoformat(timespec="seconds"),
+        "current_unfinished": 45, "expected_unfinished": 40, "stagger_count": 5,
+        "first_tracked": hours(0).isoformat(timespec="seconds"), "updated": hours(5).isoformat(timespec="seconds"),
     }}}))
     env = Env(tmp_path)
     with caplog.at_level(logging.INFO):
-        env.run({"1@s": live(45)}, may_remove=False, now=hours(5))
-    detail = [r.detail for r in caplog.records if getattr(r, "failure", None) == "stalled_jobs"][-1]
-    assert "for the last 5 hour(s)" in detail
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(7))
+    assert "for the last 7 hour(s)" in stalled_details(caplog)[0]
 
 
 def test_with_a_recovery_to_follow_a_stall_is_not_a_stalled_jobs_failure(tmp_path, caplog):
@@ -259,7 +273,7 @@ def test_without_a_recovery_to_follow_one_finished_job_is_progress(tmp_path, cap
         env.run({"1@s": live(45)}, may_remove=False, now=hours(1))
         env.run({"1@s": live(44)}, may_remove=False, now=hours(2))
     assert env.records()["1"]["stagger_count"] == 0
-    assert failure_modes(caplog) == ["stalled_jobs"]
+    assert failure_modes(caplog) == []
 
 
 def test_without_a_recovery_to_follow_a_slow_tail_of_a_few_jobs_is_never_reported(tmp_path, caplog):

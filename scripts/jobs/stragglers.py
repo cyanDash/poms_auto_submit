@@ -15,6 +15,8 @@ STRAGGLER_MAX_UNFINISHED = 50
 STAGGER_DROP = 5
 # Consecutive stalled runs before the Submission is removed.
 STAGGER_LIMIT = 3
+# Consecutive stalled runs, when no recovery follows, before the operator is mailed (once per Submission).
+STALL_MAIL_RUNS = 6
 
 
 def _load(cfg):
@@ -31,8 +33,9 @@ def _load(cfg):
 def manage(cfg, snapshot, *, may_remove, remove=None, dry_run=False, now=None):
     """One run's Straggler pass over a CampaignSnapshot. Only call once no
     splits are left. `may_remove` is whether a recovery follows: if not, a
-    stalled Straggler is kept and logged as a `stalled_jobs` failure on every
-    stalled run. A condor_q error changes no records; a dry run logs what it
+    run counts as stalled only when no job finished since the last one, a
+    stalled Straggler is kept, and after STALL_MAIL_RUNS stalled runs in a row
+    it is logged once as a `stalled_jobs` failure (mailed at once). A condor_q error changes no records; a dry run logs what it
     would remove and writes nothing."""
     if not cfg.get("state_file"):
         return
@@ -63,7 +66,7 @@ def manage(cfg, snapshot, *, may_remove, remove=None, dry_run=False, now=None):
         record = _advance(record, progress.unfinished, now, any_drop=not may_remove)
         if not may_remove:
             if record["stagger_count"]:
-                _report_stall(s, record, moment)
+                record = _report_stall(s, record, moment)
         elif record["stagger_count"] >= STAGGER_LIMIT:
             if _remove(cfg, s, record, remove, dry_run):
                 continue
@@ -96,17 +99,22 @@ def _advance(record, unfinished, now, any_drop=False):
 
 
 def _report_stall(s, record, moment):
-    """Log a stalled Straggler that will not be removed. The mail goes out
-    once the `stalled_jobs` streak reaches its threshold (alert.MODES)."""
+    """Log a stalled Straggler that will not be removed; the first time it
+    reaches STALL_MAIL_RUNS, as a `stalled_jobs` failure. Returns the record,
+    marked `reported` once that is done."""
     since = record.get("last_progress") or record.get("first_tracked") or record["updated"]
     hours = max(0, round((moment - datetime.fromisoformat(since)).total_seconds() / 3600))
     detail = "submission %s: %d job(s) with no progress for the last %d hour(s). Stop the submission?" % (
         s.get("submission_id"), record["current_unfinished"], hours,
     )
+    if record["stagger_count"] < STALL_MAIL_RUNS or record.get("reported"):
+        logging.info("%s", detail)
+        return record
     logging.warning(
         "%s Not removed automatically: no recovery follows, so its inputs would be lost.", detail,
         extra={"failure": "stalled_jobs", "detail": detail, "submission_id": s.get("submission_id")},
     )
+    return {**record, "reported": True}
 
 
 def _remove(cfg, s, record, remove, dry_run):
