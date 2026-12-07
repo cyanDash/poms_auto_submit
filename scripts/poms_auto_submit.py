@@ -91,15 +91,13 @@ def acquire_lock(lock_path):
     return lock_fh
 
 
-def plan_next_slices(cfg, session, get_condor_progress=None, dry_run=False):
+def plan_next_slices(cfg, session, get_condor_progress=None):
     """Decide how many new slices to submit this run and which subgroup each
     gets. Returns a list with one entry per slice (True = pro, False =
     standard), possibly empty. Builds its own CampaignSnapshot; recovery.py
     uses it for the slices after a Recovery Dataset switch."""
     snapshot = CampaignSnapshot.take(cfg, session, get_condor_progress)
     plan = snapshot.slices_to_plan()
-    if not dry_run:
-        snapshot.record_stuck()
     return plan
 
 
@@ -223,8 +221,6 @@ def run(cfg, dry_run):
         logging.exception("could not fetch POMS progress -- skipping this run", extra={"failure": "poms_unavailable"})
         return
     plan = snapshot.slices_to_plan()
-    if not dry_run:
-        snapshot.record_stuck()
     if no_splits_left(cfg):
         infer_output_definitions(cfg, session, dry_run)
         _manage_stragglers(cfg, snapshot, dry_run, session)

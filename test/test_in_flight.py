@@ -65,9 +65,17 @@ def test_failed_with_no_data_frees_the_slot():
     assert one("Failed", NO_DATA) == [True]
 
 
-def test_active_status_with_no_data_holds_the_slot():
+def test_a_dag_gone_from_the_queue_frees_the_slot_whatever_poms_says():
+    # condor_q is the authority once there is a job id (ADR-0041).
     for status in ("New", "Idle", "Running", "Held"):
-        assert one(status, NO_DATA) == [], status
+        assert one(status, NO_DATA) == [True], status
+
+
+def test_an_active_status_without_a_job_id_holds_the_slot():
+    # A launch POMS has not confirmed yet: freeing it could launch the slice twice.
+    for status in ("New", "Idle", "Running", "Held"):
+        session = FakeSession([entry(1, status, jobsub_job_id=None)])
+        assert psc.plan_next_slices(make_cfg(), session, get_condor_progress=lambda e, j: None) == [], status
 
 
 def test_missing_jobsub_job_id_is_no_data_not_an_error():

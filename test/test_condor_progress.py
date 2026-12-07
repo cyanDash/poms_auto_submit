@@ -57,10 +57,12 @@ def test_get_progress_no_data_on_empty_output(monkeypatch):
     assert get_progress("sbnd", "1@jobsub04.fnal.gov") == Progress("no_data")
 
 
-def test_get_progress_no_data_on_undefined_fields(monkeypatch):
+def test_a_dag_in_the_queue_without_node_counts_yet_is_live_at_0_pct(monkeypatch):
+    # DAGMan has not counted its nodes yet: the DAG is in the queue, so it is
+    # running; no_data is kept for a DAG that is not in the queue (ADR-0041).
     monkeypatch.setattr(condor_progress.subprocess, "run", fake_run("2 undefined undefined undefined\n"))
 
-    assert get_progress("sbnd", "1@jobsub04.fnal.gov") == Progress("no_data")
+    assert get_progress("sbnd", "1@jobsub04.fnal.gov") == Progress("live", 0.0, None, "Running")
 
 
 def test_get_progress_error_on_nonzero_returncode(monkeypatch):

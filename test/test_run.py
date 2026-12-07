@@ -39,9 +39,6 @@ class FakeSnapshot:
     def slices_to_plan(self):
         return list(self._plan)
 
-    def record_stuck(self):
-        pass
-
     # Stage Wrap-up's gates: `cleanup` or `recovery` true means nothing is
     # still running, so the step its cfg flag enables may start.
     def has_submissions(self):

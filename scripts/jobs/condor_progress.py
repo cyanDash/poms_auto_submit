@@ -80,7 +80,9 @@ def get_progress(experiment, jobsub_job_id):
     if row["JobStatus"] in (JOB_STATUS_COMPLETED, JOB_STATUS_REMOVED):
         return Progress("finished", pct, unfinished, job_status)
     if pct is None:
-        return Progress("no_data")
+        # In the queue before DAGMan has counted its nodes: running at 0%.
+        # no_data is kept for a DAG that is not in the queue (ADR-0041).
+        return Progress("live", 0.0, unfinished, job_status)
     if pct >= 100:
         return Progress("finished", pct, unfinished, job_status)
     return Progress("live", pct, unfinished, job_status)

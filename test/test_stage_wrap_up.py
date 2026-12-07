@@ -109,7 +109,7 @@ def test_every_step_waits_for_a_submission_history(monkeypatch, tmp_path):
     ([entry(1, "Located")], Progress("live", 99.5)),  # no 98% shortcut any more
     ([entry(1, "Located")], Progress("live", 98.0)),
     ([entry(1, "Failed")], Progress("live", 40.0)),  # a false Failed with a live DAG
-    ([entry(1, "Held")], Progress("no_data")),  # POMS-active, no condor_q data
+    ([dict(entry(1, "Held"), jobsub_job_id=None)], Progress("no_data")),  # POMS-active, no job id yet
     ([entry(1, "Completed")], Progress("error")),
 ])
 def test_every_step_waits_until_nothing_is_running(monkeypatch, tmp_path, flag, submissions, outcome):
@@ -131,6 +131,14 @@ def test_a_finished_dag_counts_as_done_whatever_poms_says(monkeypatch, tmp_path)
     cfg = wrap_cfg(tmp_path, do_cleanup=True)
     steps = Steps(monkeypatch, cfg)
     advance(cfg, snapshot(cfg, [entry(1, "Failed")]))
+    assert steps.calls == [("cleanup", False)]
+
+
+def test_a_dag_gone_from_the_queue_counts_as_done_even_when_poms_says_held(monkeypatch, tmp_path):
+    # The stale "Held" Submissions of a finished campaign (ADR-0041).
+    cfg = wrap_cfg(tmp_path, do_cleanup=True)
+    steps = Steps(monkeypatch, cfg)
+    advance(cfg, snapshot(cfg, [entry(1, "Held")], {"1@s": Progress("no_data")}))
     assert steps.calls == [("cleanup", False)]
 
 
