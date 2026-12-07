@@ -6,6 +6,7 @@ import pytest
 
 import state
 from helpers import DimensionError, FileNotFound, make_cfg
+import output_definitions
 from output_definitions import OutputDefinitionsError, get_output_definitions, recorded_output_definitions
 
 RAW = Path(__file__).resolve().parent.parent / "docs" / "raw"
@@ -742,3 +743,43 @@ def test_failure_mode_names_what_went_wrong():
     assert output_definitions.failure_mode(output_definitions.OutputDefinitionsError("x")) == "output_definitions"
     assert output_definitions.failure_mode(SamError("down")) == "sam_error"
     assert output_definitions.failure_mode(KeyError("x")) == "crash"
+
+
+# --- output completion, for the "no job progress" mail (ADR-0039) ---
+
+class CountingSam:
+    def __init__(self, inputs, parents_with):
+        self.inputs, self.parents_with = inputs, parents_with
+        self.queries = []
+
+    def countFiles(self, defname=None, dimensions=None):
+        self.queries.append(defname or dimensions)
+        if defname is not None:
+            return self.inputs[defname]
+        original, _, output = dimensions.partition(" and isparentof: (defname: ")
+        return self.parents_with[(original[len("defname: "):], output.rstrip(")"))]
+
+
+def completion_cfg(tmp_path, recorded):
+    cfg = make_cfg(cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), campaign_name="camp")
+    import state as state_module
+    state_module.write(cfg, "output_definitions", recorded)
+    return cfg
+
+
+def test_output_completion_is_the_lowest_depth_one_definition_over_the_original_input(tmp_path):
+    cfg = completion_cfg(tmp_path, [
+        {"name": "x_reco1_sbnd", "depth": 1}, {"name": "x_caf_sbnd", "depth": 1}, {"name": "x_ana_sbnd", "depth": 2},
+    ])
+    sam = CountingSam({"in_ds": 1000}, {("in_ds", "x_reco1_sbnd"): 950, ("in_ds", "x_caf_sbnd"): 930})
+
+    # The stage reads the Recovery Dataset now; completion is against the original one.
+    assert output_definitions.output_completion(cfg, "in_ds_camp_recovery_campaign", sam) == pytest.approx(93.0)
+    assert "in_ds_camp_recovery_campaign" not in " ".join(sam.queries)
+
+
+def test_output_completion_is_none_without_depth_one_definitions_or_input_files(tmp_path):
+    sam = CountingSam({"in_ds": 0}, {})
+    assert output_definitions.output_completion(completion_cfg(tmp_path, []), "in_ds", sam) is None
+    cfg = completion_cfg(tmp_path, [{"name": "x_reco1_sbnd", "depth": 1}])
+    assert output_definitions.output_completion(cfg, "in_ds", sam) is None

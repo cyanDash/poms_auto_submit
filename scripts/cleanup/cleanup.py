@@ -1,9 +1,7 @@
-"""cleanup: retires a finished Campaign Stage's duplicate output files and
-turns the stage off. run_cleanup() is the module's one interface, same
-convention as recovery.py's evaluate_and_run_recovery(); all
-eligibility/readiness checking lives in campaign_snapshot.py's
-CampaignSnapshot.cleanup_ready() -- by the time run_cleanup() is called, the campaign is
-already known to be done.
+"""cleanup: retires a finished Campaign Stage's duplicate output files.
+run_cleanup() does it, is_finished() says whether it has been verified, and
+prefetch() keeps the metadata cache current. When it runs, and turning the
+stage off afterwards, belong to stage_wrap_up.py.
 """
 
 import logging
@@ -14,6 +12,12 @@ import sam_client
 import state
 
 RETRY_NOTE = "switch stays on, will retry next run"
+
+
+def is_finished(cfg):
+    """Whether a cleanup has been applied and verified (the State File's
+    `cleanup` section)."""
+    return bool((state.read(cfg, "cleanup", {}) or {}).get("finished"))
 
 
 def prefetch(cfg, sam=None, dry_run=False):
@@ -40,13 +44,9 @@ def prefetch(cfg, sam=None, dry_run=False):
 def run_cleanup(cfg, session, sam=None, dry_run=False):
     """Plans, retires and verifies the duplicates of the Output Definitions
     recorded in the State File (never inferred here; it does nothing without
-    them), then turns the switch off in the State File. `sam` is the
-    SAM client; the real one when None. Any failure leaves the switch on.
-    A dry run writes the plan file and the lists of the full paths of the
+    them). `sam` is the SAM client; the real one when None. A dry run writes the plan file and the lists of the full paths of the
     files it would retire; it records nothing in the State File and changes
     nothing in SAM. Returns True when the cleanup (or the dry run) went through."""
-    from poms_auto_submit import persist_switch
-
     definitions = output_definitions.recorded_output_definitions(cfg)
     if not definitions:
         logging.info("cleanup: no output definitions recorded -- %s", RETRY_NOTE)
@@ -75,14 +75,5 @@ def run_cleanup(cfg, session, sam=None, dry_run=False):
         logging.info("dry-run: plan written -- nothing retired, switch left on")
         return True
 
-    if cfg.get("do_migration"):
-        logging.info("cleanup: done and verified -- switch stays on for the SBN migration")
-        return True
-    logging.info(
-        "cleanup: verified -- everything is done",
-        extra={"alert": "everything done: cleanup verified, switch turning off"},
-    )
-    persist_switch(cfg, False)
-    cfg["switch"] = False
-    logging.info("cleanup: done and verified -- switch turned off")
+    logging.info("cleanup: done and verified")
     return True

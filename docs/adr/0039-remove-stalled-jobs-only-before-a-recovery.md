@@ -20,8 +20,17 @@ were lost.
   drop of 5, which a tail of 4 or fewer long jobs can never make, and which
   would call one finished job "no progress"). After 6 stalled runs in a row the Submission is a `stalled_jobs`
   failure (exit code 24), mailed at once and only once per Submission (the
-  Straggler record is marked `reported`); the mail asks whether to stop the
-  Submission. The text says "no job progress for the last N hours", counted
+  Straggler record is marked `reported`); the mail asks what to do with the
+  Submission and gives the output completion: for each depth-one Output
+  Definition, the share of the original Input Dataset's files that are
+  parents of its files (SAM `isparentof:`, so duplicates do not count
+  twice), the lowest of them. At or above the recovery threshold
+  (`recovery.RATIO_THRESHOLD`, 98%) the mail asks "Stop the submission?";
+  below it, "Resubmit with higher resources?", since the stuck inputs are
+  then worth getting. Without a number (no definition recorded, a SAM
+  error) the mail goes out without it and asks "Stop the submission?".
+  `run_recovery.sh` now takes the threshold from recovery.py
+  (`RATIO_THRESHOLD` in its environment), so the two cannot drift. The text says "no job progress for the last N hours", counted
   from the record's `last_progress` (or `first_tracked` for older records),
   and does not use the word Straggler.
 

@@ -1,12 +1,12 @@
 """One reading of a Campaign Stage's Submissions and their condor_q progress,
 taken once per run, that answers every question about what is in flight; see
 docs/adr/0021-campaign-snapshot-answers-in-flight-questions-once-per-run.md.
-It only reads: submitting, condor_rm, recovery and cleanup stay with the callers."""
+It only reads: submitting, condor_rm and the Stage Wrap-up steps stay with the
+callers; whether a Stage Wrap-up step may start is decided in stage_wrap_up.py."""
 
 import logging
 
 import condor_progress
-import recovery
 import state
 from poms_session import ACTIVE_SUBMISSION_STATUSES, PRO_SUBGROUP
 
@@ -17,10 +17,6 @@ PRO_ELIGIBLE_ROLE = "production"
 # condor_q data before a manual-intervention WARNING is logged every run.
 STUCK_NO_DATA_RUNS_WARN = 5
 
-# Per-Submission gate for cleanup_ready(); see docs/adr/0016-cleanup-gates-on-last-slice-completion.md.
-CLEANUP_PCT_COMPLETE_THRESHOLD = 98
-
-
 # A real Submission this far along has written outputs, so the Output
 # Definitions can be inferred before the stage runs out of splits.
 OUTPUT_EXPECTED_PCT = 50
@@ -29,10 +25,6 @@ TEST_SUBGROUP = "test"
 
 def no_splits_left(cfg):
     return cfg["max_splits"] - cfg["last_split"] <= 0
-
-
-def _cleanup_finished(cfg):
-    return bool((state.read(cfg, "cleanup", {}) or {}).get("finished"))
 
 
 class CampaignSnapshot:
@@ -90,65 +82,16 @@ class CampaignSnapshot:
             for s, progress in entries
         )
 
+    def has_submissions(self):
+        """Whether POMS lists any Submission in the window."""
+        return bool(self._submissions)
+
     def any_still_running(self, threshold=float("inf")):
         """Whether any Submission is still running, judged by condor_q on
         every one. A live DAG below `threshold`, a POMS-active Submission with
         no data, or a condor_q error all count as running. The default
         threshold makes a live DAG at any percent count."""
         return bool(self._in_flight(threshold))
-
-    def cleanup_ready(self):
-        """Whether the campaign is done enough to safely run duplicate-cleanup
-        and turn the campaign stage off; see
-        docs/adr/0016-cleanup-gates-on-last-slice-completion.md."""
-        cfg = self._cfg
-        if not (cfg["do_cleanup"] and no_splits_left(cfg)):
-            return False
-        if cfg.get("do_migration") and _cleanup_finished(cfg):
-            return False
-        if cfg["do_recovery"] and not recovery.is_handled(cfg):
-            return False
-        if not self._submissions:
-            return False
-        return not self.any_still_running(CLEANUP_PCT_COMPLETE_THRESHOLD)
-
-    def migration_ready(self):
-        """Whether the SBN migration may start or be polled: opted in and no
-        splits left, then either cleanup verified (when do_cleanup is on, so
-        duplicates are never mirrored) or, without cleanup, recovery handled
-        and every Submission done, the same gates cleanup has. See
-        docs/adr/0027-sbn-migration-over-ssh-with-private-ticket.md."""
-        cfg = self._cfg
-        if not (cfg.get("do_migration") and no_splits_left(cfg)):
-            return False
-        if cfg["do_cleanup"]:
-            if not _cleanup_finished(cfg):
-                return False
-        else:
-            if cfg["do_recovery"] and not recovery.is_handled(cfg):
-                return False
-            if not self._submissions:
-                return False
-        return not self.any_still_running(CLEANUP_PCT_COMPLETE_THRESHOLD)
-
-    def recovery_ready(self):
-        """Whether an exhausted campaign stage should be evaluated for recovery
-        now: opted in, not yet handled, and nothing still running per condor_q.
-        See docs/adr/0019-do-recovery-config-flag-and-internal-handled-marker.md."""
-        cfg = self._cfg
-        if not cfg["do_recovery"]:
-            logging.info("recovery: disabled (do_recovery=0 in config)")
-            return False
-        if recovery.is_handled(cfg):
-            logging.info("recovery: already handled")
-            return False
-        if not self._submissions:
-            logging.info("recovery: no submission history yet -- waiting")
-            return False
-        if self.any_still_running():
-            logging.info("recovery: a submission is still running per condor_q -- waiting")
-            return False
-        return True
 
     def record_stuck(self):
         """Count consecutive runs each POMS-active Submission has sat in the

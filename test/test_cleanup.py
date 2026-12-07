@@ -2,12 +2,11 @@ import json
 import logging
 import os
 import sys
-import types
 
 import pytest
 
 import state
-from cleanup import run_cleanup
+from cleanup import is_finished, run_cleanup
 from helpers import FakeSam, alert_events, failure_modes, duplicated_campaign, make_cfg
 
 DEFINITIONS = [{"name": "x_reco1_sbnd", "depth": 1}, {"name": "x_larcvreco1_sbnd", "depth": 1}]
@@ -18,13 +17,6 @@ INI_TEXT = "[poms]\ncampaign_name = test_campaign\n\n[decision]\ndo_cleanup = 1\
 class NoCallSession:
     def __getattr__(self, name):
         raise AssertionError(f"unexpected POMS call: {name}")
-
-
-@pytest.fixture(autouse=True)
-def stub_poms_client(monkeypatch):
-    # cleanup.py's lazy `from poms_auto_submit import persist_switch` needs
-    # the module importable without real CVMFS/poms_client present.
-    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
 
 
 def make_cleanup_cfg(tmp_path, recorded=DEFINITIONS):
@@ -43,6 +35,13 @@ def plan_path(cfg):
     return os.path.join(cfg["cache_dir"], "cleanup", "cleanup_plan_my_stage.json")
 
 
+def assert_finished_and_switch_untouched(cfg):
+    # Turning the switch off belongs to Stage Wrap-up (ADR-0040).
+    assert is_finished(cfg) is True
+    assert cfg["switch"] is True
+    assert state.read(cfg, "switch") is None
+
+
 def assert_switch_still_on(cfg):
     assert cfg["switch"] is True
     assert state.read(cfg, "switch") is None
@@ -50,19 +49,18 @@ def assert_switch_still_on(cfg):
 
 # --- success ---
 
-def test_successful_cleanup_turns_the_switch_off_in_the_state_file_only(tmp_path):
+def test_successful_cleanup_is_finished_and_leaves_the_switch_alone(tmp_path):
     cfg = make_cleanup_cfg(tmp_path)
     sam = duplicated_campaign()
 
     assert run_cleanup(cfg, NoCallSession(), sam=sam) is True
 
     assert sam.retired == DUPLICATES
-    assert state.read(cfg, "switch") is False
-    assert cfg["switch"] is False
+    assert_finished_and_switch_untouched(cfg)
     assert (tmp_path / "my_stage.ini").read_text() == INI_TEXT
 
 
-def test_clean_campaign_retires_nothing_and_turns_the_switch_off(tmp_path):
+def test_clean_campaign_retires_nothing_and_is_finished(tmp_path):
     cfg = make_cleanup_cfg(tmp_path)
     sam = duplicated_campaign()
     sam.retired |= DUPLICATES
@@ -70,10 +68,10 @@ def test_clean_campaign_retires_nothing_and_turns_the_switch_off(tmp_path):
     assert run_cleanup(cfg, NoCallSession(), sam=sam) is True
 
     assert sam.retire_calls == []
-    assert state.read(cfg, "switch") is False
+    assert_finished_and_switch_untouched(cfg)
 
 
-def test_file_with_children_outside_the_plan_does_not_keep_the_switch_on(tmp_path, caplog):
+def test_file_with_children_outside_the_plan_does_not_stop_the_cleanup_finishing(tmp_path, caplog):
     caplog.set_level("INFO")
     cfg = make_cleanup_cfg(tmp_path)
     sam = duplicated_campaign()
@@ -82,7 +80,7 @@ def test_file_with_children_outside_the_plan_does_not_keep_the_switch_on(tmp_pat
     assert run_cleanup(cfg, NoCallSession(), sam=sam) is True
 
     assert "reco1_101.root" not in sam.retired
-    assert state.read(cfg, "switch") is False
+    assert_finished_and_switch_untouched(cfg)
     assert "1 file(s) left in place, they have children outside the plan" in caplog.text
 
 
@@ -153,7 +151,7 @@ def test_apply_failure_keeps_the_switch_on_and_is_retried_next_run(tmp_path, cap
     sam.fail_on_retire = set()
     assert run_cleanup(cfg, NoCallSession(), sam=sam) is True
     assert sam.retired == DUPLICATES
-    assert state.read(cfg, "switch") is False
+    assert_finished_and_switch_untouched(cfg)
 
 
 def test_verification_failure_keeps_the_switch_on_and_names_the_input(tmp_path, caplog):
@@ -189,24 +187,11 @@ def test_dry_run_writes_the_plan_and_retires_nothing(tmp_path, caplog):
     assert str(tmp_path) not in caplog.text
 
 
-def test_a_verified_cleanup_raises_the_everything_done_alert_before_the_switch_goes_off(tmp_path, caplog):
+def test_a_verified_cleanup_raises_no_alert_of_its_own(tmp_path, caplog):
     caplog.set_level("INFO")
     cfg = make_cleanup_cfg(tmp_path)
-    switch_at_alert = []
-
-    class Spy(logging.Handler):
-        def emit(self, record):
-            if hasattr(record, "alert"):
-                switch_at_alert.append(state.read(cfg, "switch"))
-
-    logging.getLogger().addHandler(spy := Spy())
-    try:
-        assert run_cleanup(cfg, NoCallSession(), sam=duplicated_campaign()) is True
-    finally:
-        logging.getLogger().removeHandler(spy)
-
-    assert alert_events(caplog) == ["everything done: cleanup verified, switch turning off"]
-    assert switch_at_alert != [False]
+    assert run_cleanup(cfg, NoCallSession(), sam=duplicated_campaign()) is True
+    assert alert_events(caplog) == []
 
 
 def test_a_dry_run_or_failed_cleanup_raises_no_done_alert(tmp_path, caplog):

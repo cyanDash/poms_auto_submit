@@ -7,6 +7,7 @@ import logging
 from datetime import datetime
 
 import condor_rm
+import recovery
 import state
 
 # A live DAG with this many unfinished jobs or fewer becomes a Straggler.
@@ -30,12 +31,13 @@ def _load(cfg):
         return {}
 
 
-def manage(cfg, snapshot, *, may_remove, remove=None, dry_run=False, now=None):
+def manage(cfg, snapshot, *, may_remove, remove=None, dry_run=False, now=None, output_completion=None):
     """One run's Straggler pass over a CampaignSnapshot. Only call once no
     splits are left. `may_remove` is whether a recovery follows: if not, a
     run counts as stalled only when no job finished since the last one, a
     stalled Straggler is kept, and after STALL_MAIL_RUNS stalled runs in a row
-    it is logged once as a `stalled_jobs` failure (mailed at once). A condor_q error changes no records; a dry run logs what it
+    it is logged once as a `stalled_jobs` failure (mailed at once), with
+    `output_completion()`'s percentage when it gives one. A condor_q error changes no records; a dry run logs what it
     would remove and writes nothing."""
     if not cfg.get("state_file"):
         return
@@ -66,7 +68,7 @@ def manage(cfg, snapshot, *, may_remove, remove=None, dry_run=False, now=None):
         record = _advance(record, progress.unfinished, now, any_drop=not may_remove)
         if not may_remove:
             if record["stagger_count"]:
-                record = _report_stall(s, record, moment)
+                record = _report_stall(s, record, moment, output_completion)
         elif record["stagger_count"] >= STAGGER_LIMIT:
             if _remove(cfg, s, record, remove, dry_run):
                 continue
@@ -98,23 +100,44 @@ def _advance(record, unfinished, now, any_drop=False):
     return record
 
 
-def _report_stall(s, record, moment):
+def _report_stall(s, record, moment, output_completion=None):
     """Log a stalled Straggler that will not be removed; the first time it
     reaches STALL_MAIL_RUNS, as a `stalled_jobs` failure. Returns the record,
     marked `reported` once that is done."""
     since = record.get("last_progress") or record.get("first_tracked") or record["updated"]
     hours = max(0, round((moment - datetime.fromisoformat(since)).total_seconds() / 3600))
-    detail = "submission %s: %d job(s) with no progress for the last %d hour(s). Stop the submission?" % (
+    detail = "submission %s: %d job(s) with no progress for the last %d hour(s)" % (
         s.get("submission_id"), record["current_unfinished"], hours,
     )
     if record["stagger_count"] < STALL_MAIL_RUNS or record.get("reported"):
         logging.info("%s", detail)
         return record
+    completion = _read_completion(output_completion)
+    if completion is not None:
+        detail += f", outputs {completion:.1f}% complete"
+    # Below the recovery threshold the outputs are worth more than the time:
+    # the stuck inputs likely need more resources, not a stop.
+    if completion is not None and completion < 100 * recovery.RATIO_THRESHOLD:
+        detail += ". Resubmit with higher resources?"
+    else:
+        detail += ". Stop the submission?"
     logging.warning(
         "%s Not removed automatically: no recovery follows, so its inputs would be lost.", detail,
         extra={"failure": "stalled_jobs", "detail": detail, "submission_id": s.get("submission_id")},
     )
     return {**record, "reported": True}
+
+
+def _read_completion(output_completion):
+    """The output completion percentage, or None when there is none to read."""
+    if output_completion is None:
+        return None
+    try:
+        return output_completion()
+    except Exception as e:
+        # The mail matters more than the number; it goes out without it.
+        logging.warning("could not read the output completion: %s", e)
+        return None
 
 
 def _remove(cfg, s, record, remove, dry_run):

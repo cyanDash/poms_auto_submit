@@ -286,6 +286,6 @@ def test_describe_names_the_exception_and_cuts_a_long_message():
 
 def test_stalled_jobs_is_mailed_when_noted(monkeypatch, tmp_path):
     alerter, sent = make_failing_alerter(tmp_path, monkeypatch)
-    fail("stalled_jobs", detail="submission 1: 45 job(s) with no progress for the last 6 hour(s). Stop the submission?")
-    assert subjects(sent) == ["no job progress: submission 1: 45 job(s) with no progress for the last 6 hour(s). Stop the submission?"]
+    fail("stalled_jobs", detail="submission 1: 45 job(s) with no progress for the last 6 hour(s), outputs 93.0% complete. Stop the submission?")
+    assert subjects(sent) == ["no job progress: submission 1: 45 job(s) with no progress for the last 6 hour(s), outputs 93.0% complete. Stop the submission?"]
     assert alerter.finish() == 24

@@ -1,7 +1,6 @@
 """recovery: the seam to scripts/recovery/run_recovery.sh; see docs/adr/0010, 0011.
-evaluate_and_run_recovery() is the module's one interface, same convention
-as plan_next_slices(); all eligibility/readiness checking lives in
-campaign_snapshot.py's CampaignSnapshot.recovery_ready(), which reads is_handled().
+evaluate_and_run_recovery() runs it and is_handled() says whether it reached
+a conclusive outcome; when it runs is decided in stage_wrap_up.py.
 """
 
 import logging
@@ -19,6 +18,8 @@ RECOVERY_SCRIPT = os.path.join(SCRIPT_DIR, "run_recovery.sh")
 RECOVERY_SCRIPT_TIMEOUT_SECONDS = 3600
 
 NO_RECOVERY_NEEDED_MARKER = "NO_RECOVERY_NEEDED"
+# Recovery is needed when the completed fraction of the Input Dataset is at or below this (docs/adr/0010).
+RATIO_THRESHOLD = 0.98
 
 
 def is_handled(cfg):
@@ -56,6 +57,7 @@ def run_recovery_script(input_dataset, campaign_name, prestage_log, output_names
     result = subprocess.run(
         [RECOVERY_SCRIPT, input_dataset, campaign_name, prestage_log, *output_names],
         capture_output=True, text=True, timeout=RECOVERY_SCRIPT_TIMEOUT_SECONDS,
+        env={**os.environ, "RATIO_THRESHOLD": str(RATIO_THRESHOLD)},
     )
     if result.returncode != 0:
         raise RecoveryScriptError(result.returncode, result.stderr)
@@ -97,13 +99,21 @@ def _set_max_splits(cfg, session, dataset):
 
 MEMORY_KEY = "-Osubmit.memory="
 MEMORY_FACTOR = 1.5
+MEMORY_SECTION = "recovery_memory"
 _MEMORY = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(GB|MB)\s*$", re.IGNORECASE)
 
 
-def _raise_memory(session, stage):
+def _raise_memory(cfg, session, stage):
     """The retried inputs failed once, so give the recovery slice ceil(1.5 x) the
     stage's `-Osubmit.memory=`, with x in GB (MB / 1024) and the result in whole
-    GB. Left alone when the stage has none, it is not `<number>GB|MB`, or it is 0."""
+    GB. Left alone when the stage has none, it is not `<number>GB|MB`, or it is 0.
+    The raised value is recorded in the State File (`recovery_memory`), so a
+    retried recovery never raises it twice. Raises RuntimeError when POMS
+    refuses the update."""
+    raised_before = state.read(cfg, MEMORY_SECTION)
+    if raised_before:
+        logging.info("recovery: memory already raised to %s", raised_before)
+        return
     current = next((v for k, v in stage.get("param_overrides") or [] if k == MEMORY_KEY), None)
     match = _MEMORY.match(current or "")
     if not match:
@@ -115,14 +125,19 @@ def _raise_memory(session, stage):
     raised = f"{math.ceil(gigabytes * MEMORY_FACTOR)}GB"
     logging.info("recovery: memory %s -> %s for the recovery slice", current, raised)
     session.update_stage_params({MEMORY_KEY: raised})
+    state.write(cfg, MEMORY_SECTION, raised)
 
 
 def evaluate_and_run_recovery(cfg, session):
     """Runs at most once per campaign stage. Reads the recorded Output
-    Definitions and never infers them. Returns
+    Definitions and never infers them. The switch to the Recovery Dataset is
+    the commit point: memory is raised before it, and recovery is marked
+    handled right after it, so a failure before it retries everything next
+    run and a failure after it leaves the next ordinary runs to submit the
+    recovery slices. Returns
     'output_definitions_failed' | 'recovery_script_failed' |
-    'no_recovery_needed' | 'recovery_plan_failed' | 'recovery_submitted' |
-    'recovery_submit_failed'."""
+    'no_recovery_needed' | 'recovery_memory_failed' | 'recovery_switch_failed' |
+    'recovery_plan_failed' | 'recovery_submitted' | 'recovery_submit_failed'."""
     from poms_auto_submit import EXHAUSTED, SUBMITTED, persist_last_split, plan_next_slices, submit_plan
 
     stage = session.get_stage_params()
@@ -160,25 +175,38 @@ def evaluate_and_run_recovery(cfg, session):
 
     logging.info("recovery: needed (output/input ratio: %.2f <= %.2f) -- dataset=%s", ratio, threshold, recovery_dataset)
 
-    session.set_recovery_input_dataset(recovery_dataset)
+    try:
+        _raise_memory(cfg, session, stage)
+    except RuntimeError:
+        logging.exception(
+            "recovery: could not raise the memory -- nothing switched, will retry next run",
+            extra={"failure": "recovery_failed"},
+        )
+        return "recovery_memory_failed"
+
+    try:
+        session.set_recovery_input_dataset(recovery_dataset)
+    except RuntimeError:
+        logging.exception(
+            "recovery: could not switch the stage to the recovery dataset -- will retry next run",
+            extra={"failure": "recovery_failed"},
+        )
+        return "recovery_switch_failed"
+    _mark_handled(cfg)
     persist_last_split(cfg, 0)
     cfg["last_split"] = 0
     _set_max_splits(cfg, session, recovery_dataset)
-    _raise_memory(session, stage)
 
     try:
         plan = plan_next_slices(cfg, session)
     except RuntimeError:
-        # Transient POMS hiccup right after the switch; POMS's Input Dataset
-        # is already the recovery one, so the ordinary next-hour run picks
-        # this up normally -- not a conclusive outcome, don't mark handled.
+        # The stage is already on the Recovery Dataset and recovery is
+        # handled, so the ordinary next run submits the recovery slices.
         logging.exception(
             "recovery: could not fetch POMS progress after resetting input dataset",
             extra={"failure": "poms_unavailable"},
         )
         return "recovery_plan_failed"
-
-    _mark_handled(cfg)
 
     result = submit_plan(cfg, session, plan)
     if result != SUBMITTED:

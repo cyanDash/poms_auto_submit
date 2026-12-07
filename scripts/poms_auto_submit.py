@@ -16,10 +16,10 @@ import sys
 import _paths  # noqa: F401  (puts the scripts/ folders on sys.path)
 import alert
 import cleanup
-import migration
 import output_definitions
 import recovery
 import sam_client
+import stage_wrap_up
 import state
 import stragglers
 from campaign_snapshot import PRO_ELIGIBLE_ROLE, CampaignSnapshot, no_splits_left
@@ -103,12 +103,20 @@ def plan_next_slices(cfg, session, get_condor_progress=None, dry_run=False):
     return plan
 
 
-def _manage_stragglers(cfg, snapshot, dry_run):
+def _manage_stragglers(cfg, snapshot, dry_run, session=None):
     # Removing a stalled Submission only helps when a recovery will rerun its
     # inputs; after that its inputs would be lost (ADR-0039).
     may_remove = cfg["do_recovery"] and not recovery.is_handled(cfg)
+
+    def output_completion():
+        sam = sam_client.get_sam_client(cfg["experiment"])
+        return output_definitions.output_completion(cfg, session.get_stage_params()["dataset"], sam)
+
     try:
-        stragglers.manage(cfg, snapshot, may_remove=may_remove, dry_run=dry_run)
+        stragglers.manage(
+            cfg, snapshot, may_remove=may_remove, dry_run=dry_run,
+            output_completion=output_completion if session is not None else None,
+        )
     except OSError:
         logging.exception(
             "trailing job check failed -- continuing with cleanup and recovery", extra={"failure": "straggler_failed"},
@@ -150,8 +158,7 @@ def infer_output_definitions(cfg, session, dry_run, early=False):
         )
 
 
-CLEANUP_POINTER = "The retired file paths and cleanup logs are listed in $LOGS/cleanup/"
-MIGRATION_POINTER = "The migration logs can be found in $LOGS/migration/"
+CLEANUP_POINTER, MIGRATION_POINTER = stage_wrap_up.CLEANUP_POINTER, stage_wrap_up.MIGRATION_POINTER
 
 
 def log_pointers(cfg):
@@ -220,23 +227,12 @@ def run(cfg, dry_run):
         snapshot.record_stuck()
     if no_splits_left(cfg):
         infer_output_definitions(cfg, session, dry_run)
-        _manage_stragglers(cfg, snapshot, dry_run)
+        _manage_stragglers(cfg, snapshot, dry_run, session)
     elif snapshot.output_expected():
         infer_output_definitions(cfg, session, dry_run, early=True)
     cleanup.prefetch(cfg, dry_run=dry_run)
     if not plan:
-        # last_split == max_splits counts as exhausted, same as POMS's
-        # "no more splits"; do_recovery=0 is the opt-out (see ADR-0024).
-        if no_splits_left(cfg) and not dry_run and snapshot.recovery_ready():
-            recovery.evaluate_and_run_recovery(cfg, session)
-            return
-        if snapshot.cleanup_ready():
-            # A dry run writes the cleanup plan and retires nothing.
-            cleanup.run_cleanup(cfg, session, dry_run=dry_run)
-            cfg.setdefault("log_pointers", []).append(CLEANUP_POINTER)
-        if snapshot.migration_ready():
-            migration.advance(cfg, dry_run=dry_run)
-            cfg.setdefault("log_pointers", []).append(MIGRATION_POINTER)
+        stage_wrap_up.advance(cfg, session, snapshot, dry_run=dry_run)
         return
 
     if dry_run:
@@ -247,16 +243,16 @@ def run(cfg, dry_run):
     # A launch changes what is in flight, so recovery looks at a fresh snapshot.
     result = submit_plan(cfg, session, plan)
     if result == EXHAUSTED:
-        # POMS ran out of splits before max_splits; infer before recovery
-        # can switch the stage to the Recovery Dataset.
         message = f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"
-        # Once recovery has run the stage is on the Recovery Dataset, which has fewer splits than
-        # max_splits, so every later run asks POMS for a split it will not give: mail only the first.
+        # After recovery the stage reads the Recovery Dataset: running out there is expected, not news.
         stale = cfg["do_recovery"] and recovery.is_handled(cfg)
         logging.info(message, extra=None if stale or _milestone_seen(cfg, "no_more_splits") else {"alert": message})
+        # POMS's answer is final: from now on the stage has no splits left (ADR-0040).
+        cfg["max_splits"] = cfg["last_split"]
+        state.write(cfg, "max_splits", cfg["max_splits"])
+        # Infer before recovery can switch the stage to the Recovery Dataset.
         infer_output_definitions(cfg, session, dry_run)
-        if CampaignSnapshot.take(cfg, session).recovery_ready():
-            recovery.evaluate_and_run_recovery(cfg, session)
+        stage_wrap_up.advance(cfg, session, CampaignSnapshot.take(cfg, session), dry_run=dry_run)
     elif result == SUBMITTED and no_splits_left(cfg):
         logging.info(
             "max_splits reached: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],

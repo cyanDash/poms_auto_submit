@@ -126,83 +126,6 @@ def stub_poms_client(monkeypatch):
     monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
 
 
-# --- recovery_ready ---
-
-def _cp(outcome, pct=None):
-    return recovery_condor_progress.Progress(outcome, pct)
-
-
-def _live_sub(submission_id, status, jobsub_job_id):
-    return {"submission_id": submission_id, "status": status, "jobsub_job_id": jobsub_job_id}
-
-
-def _by_job(outcomes):
-    return lambda experiment, jobsub_job_id: outcomes[jobsub_job_id]
-
-
-def _ready(tmp_path, progress, outcomes=None, **cfg_overrides):
-    cfg = make_cfg(do_recovery=True, cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"))
-    cfg.update(cfg_overrides)
-    get_condor_progress = _by_job(outcomes) if outcomes is not None else None
-    return CampaignSnapshot.take(cfg, FakeSession(progress=progress), get_condor_progress).recovery_ready()
-
-
-def test_recovery_ready_true_when_all_finished(tmp_path):
-    progress = [_live_sub(1, "Failed", "1@s"), _live_sub(2, "Completed", "2@s")]
-    assert _ready(tmp_path, progress, {"1@s": _cp("finished", 100.0), "2@s": _cp("no_data")}) is True
-
-
-def test_recovery_ready_false_when_do_recovery_off(tmp_path):
-    progress = [_live_sub(1, "Completed", "1@s")]
-    assert _ready(tmp_path, progress, {"1@s": _cp("finished", 100.0)}, do_recovery=False) is False
-
-
-def test_recovery_ready_false_when_already_handled(tmp_path):
-    (tmp_path / "state.json").write_text('{"recovery_handled": true}')
-    assert _ready(tmp_path, [_live_sub(1, "Completed", "1@s")], {"1@s": _cp("finished", 100.0)}) is False
-
-
-def test_recovery_ready_false_when_no_submissions_yet(tmp_path):
-    assert _ready(tmp_path, [], {}) is False
-
-
-def test_recovery_ready_false_when_last_slice_still_active(tmp_path):
-    assert _ready(tmp_path, [{"submission_id": 1, "status": "Running"}]) is False
-
-
-def test_recovery_ready_false_for_false_failed_with_live_dag(tmp_path):
-    assert _ready(tmp_path, [_live_sub(1, "Failed", "1@s")], {"1@s": _cp("live", 40.0)}) is False
-
-
-def test_recovery_ready_false_for_false_located_with_live_dag(tmp_path):
-    assert _ready(tmp_path, [_live_sub(1, "Located", "1@s")], {"1@s": _cp("live", 99.9)}) is False
-
-
-def test_recovery_ready_false_when_earlier_slice_live_even_if_last_finished(tmp_path):
-    progress = [_live_sub(1, "Running", "1@s"), _live_sub(2, "Completed", "2@s")]
-    assert _ready(tmp_path, progress, {"1@s": _cp("live", 50.0), "2@s": _cp("finished", 100.0)}) is False
-
-
-def test_recovery_ready_false_when_active_status_has_no_condor_data(tmp_path):
-    assert _ready(tmp_path, [_live_sub(1, "Held", "1@s")], {"1@s": _cp("no_data")}) is False
-
-
-def test_recovery_ready_false_on_condor_q_error(tmp_path):
-    assert _ready(tmp_path, [_live_sub(1, "Completed", "1@s")], {"1@s": _cp("error")}) is False
-
-
-def test_recovery_ready_never_touches_the_config(tmp_path):
-    config_path = make_config_file(tmp_path)
-    before = config_path.read_text()
-
-    _ready(tmp_path, [{"submission_id": 1, "status": "Running"}], config_path=str(config_path))
-
-    assert config_path.read_text() == before
-    assert not handled(tmp_path)
-
-
-# --- evaluate_and_run_recovery ---
-
 def test_recovery_script_failure_does_not_persist_handled(tmp_path, monkeypatch):
     config_path = make_config_file(tmp_path)
     cfg = make_cfg(
@@ -329,10 +252,9 @@ def test_recovery_submitted_resets_and_persists_last_split(tmp_path, monkeypatch
 
 
 
-def test_recovery_plan_failed_does_not_persist_handled(tmp_path, monkeypatch):
-    # A transient POMS hiccup right after the dataset switch is retryable --
-    # POMS's Input Dataset is already the recovery one, so the *ordinary*
-    # next-hour run() picks it up regardless of the handled marker.
+def test_recovery_plan_failed_after_the_switch_is_still_handled(tmp_path, monkeypatch):
+    # The switch is the commit point: POMS already reads the Recovery Dataset,
+    # so the ordinary next run submits its slices and recovery never reruns.
     config_path = make_config_file(tmp_path, last_split=5)
     cfg = make_cfg(
         config_path=str(config_path), last_split=5,
@@ -360,7 +282,7 @@ def test_recovery_plan_failed_does_not_persist_handled(tmp_path, monkeypatch):
 
     assert result == "recovery_plan_failed"
     assert session.calls == [("set_recovery_input_dataset", "recovery_dataset_name")]
-    assert not handled(tmp_path)
+    assert handled(tmp_path)
     assert cfg["last_split"] == 0
     assert persisted_last_split(tmp_path) == 0
 
@@ -564,11 +486,67 @@ def test_the_recovery_slice_gets_one_and_a_half_times_the_memory_in_whole_gb_rou
     assert updates == [{"-Osubmit.memory=": after}]
 
 
-def test_the_memory_is_raised_after_the_dataset_switch_and_before_the_launch(tmp_path, monkeypatch):
+def test_the_memory_is_raised_before_the_dataset_switch(tmp_path, monkeypatch):
     session = _recover_memory(tmp_path, monkeypatch, [["-Osubmit.memory=", "3GB"]])
 
     kinds = [c[0] for c in session.calls]
-    assert kinds.index("set_recovery_input_dataset") < kinds.index("update_stage_params") < kinds.index("submit_next_slice")
+    assert kinds.index("update_stage_params") < kinds.index("set_recovery_input_dataset") < kinds.index("submit_next_slice")
+
+
+class FailingSession(MemorySession):
+    def __init__(self, fail_memory=False, fail_switch=False, **kwargs):
+        super().__init__(**kwargs)
+        self.fail_memory, self.fail_switch = fail_memory, fail_switch
+
+    def update_stage_params(self, updates):
+        if self.fail_memory:
+            raise RuntimeError("update_stage_param_overrides failed")
+        super().update_stage_params(updates)
+
+    def set_recovery_input_dataset(self, dataset_name):
+        if self.fail_switch:
+            raise RuntimeError("update_campaign_stage failed: HTTP status 500")
+        super().set_recovery_input_dataset(dataset_name)
+
+
+def _failing_recovery(tmp_path, monkeypatch, **fail):
+    session = FailingSession(
+        progress=[{"submission_id": 1, "status": "Completed", "jobsub_job_id": None}],
+        stage={"dataset": "input_dataset", "param_overrides": [["-Osubmit.memory=", "4GB"]]}, **fail,
+    )
+    record_outputs(tmp_path)
+    monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
+    cfg = _recovery_cfg(tmp_path)
+    return cfg, session, evaluate_and_run_recovery(cfg, session)
+
+
+def test_a_failed_memory_raise_switches_nothing_and_is_retried_next_run(tmp_path, monkeypatch, caplog):
+    cfg, session, result = _failing_recovery(tmp_path, monkeypatch, fail_memory=True)
+
+    assert result == "recovery_memory_failed"
+    assert session.calls == []
+    assert not handled(tmp_path)
+    assert persisted_last_split(tmp_path) is None
+    assert failure_modes(caplog) == ["recovery_failed"]
+
+    session.fail_memory = False
+    assert evaluate_and_run_recovery(cfg, session) == "recovery_submitted"
+    assert [c for c in session.calls if c[0] == "update_stage_params"] == [("update_stage_params", {"-Osubmit.memory=": "6GB"})]
+
+
+def test_a_failed_switch_is_retried_without_raising_the_memory_twice(tmp_path, monkeypatch, caplog):
+    cfg, session, result = _failing_recovery(tmp_path, monkeypatch, fail_switch=True)
+
+    assert result == "recovery_switch_failed"
+    assert not handled(tmp_path)
+    assert persisted_last_split(tmp_path) is None
+    assert failure_modes(caplog) == ["recovery_failed"]
+
+    session.fail_switch = False
+    assert evaluate_and_run_recovery(cfg, session) == "recovery_submitted"
+    assert [c for c in session.calls if c[0] == "update_stage_params"] == [("update_stage_params", {"-Osubmit.memory=": "6GB"})]
+    assert ("set_recovery_input_dataset", "recovery_dataset_name") in session.calls
+    assert handled(tmp_path)
 
 
 @pytest.mark.parametrize("overrides", [[], [["-Osubmit.cpu=", "1"]], [["-Osubmit.memory=", "plenty"]], [["-Osubmit.memory=", ""]], [["-Osubmit.memory=", "0GB"]], [["-Osubmit.memory=", "0MB"]]])
@@ -576,3 +554,15 @@ def test_the_memory_is_left_alone_when_the_stage_has_none_it_cannot_be_read_or_i
     session = _recover_memory(tmp_path, monkeypatch, overrides)
 
     assert not any(c[0] == "update_stage_params" for c in session.calls)
+
+
+def test_run_recovery_script_gets_the_threshold_from_python(monkeypatch):
+    envs = []
+
+    def run(args, **kwargs):
+        envs.append(kwargs["env"]["RATIO_THRESHOLD"])
+        return subprocess.CompletedProcess(args, 0, stdout="0.5000\n0.98\nds\n", stderr="")
+
+    monkeypatch.setattr(recovery.subprocess, "run", run)
+    run_recovery_script("input_ds", "campaign", "/tmp/prestage.log", ["out_a"])
+    assert envs == [str(recovery.RATIO_THRESHOLD)]

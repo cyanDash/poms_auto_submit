@@ -21,17 +21,19 @@ logged. Assumes that you have a well-tested campaign ready to be launched.
    higher-priority `pro` subgroup at a time. A new slice takes it if no
    in-flight submission already does; when 2 slices go out in the same run,
    at most one of them gets `pro`.
-4. **Recover on exhaustion** — once POMS reports the Input Dataset
-   exhausted and the last slice has finished, builds and submits a recovery
-   slice for input files that never made it into an output dataset (see
-   TODO.md item 1).
-5. **Clean up duplicates, then switch off** — with `do_cleanup = 1`, once
-   no splits are left and nothing is still running, retires duplicate
-   output files in SAM and turns the campaign off in its state file (see
-   [Cleanup](#cleanup)).
-6. **Mirror to SBN, then switch off** — with `do_migration = 1`, after cleanup
-   (or after recovery when `do_cleanup = 0`), mirrors each output definition to SBN SAM and turns the campaign off once
-   all are verified (see [SBN migration](#sbn-migration)).
+4. **Stage Wrap-up** — once no splits are left (our count reached
+   `max_splits`, or POMS answered "no more splits") and nothing is running
+   at all per `condor_q`, the enabled steps run in order, each after the one
+   before has finished:
+   1. **Recover** (`do_recovery = 1`) — builds and submits a recovery slice
+      for input files that never made it into an output dataset.
+   2. **Clean up duplicates** (`do_cleanup = 1`) — retires duplicate output
+      files in SAM (see [Cleanup](#cleanup)).
+   3. **Mirror to SBN** (`do_migration = 1`) — mirrors each output
+      definition to SBN SAM (see [SBN migration](#sbn-migration)).
+
+   After the last of cleanup or migration is verified, the campaign is
+   turned off in its state file and an "everything done" mail goes out.
 
 `--dry-run` logs what would happen without calling POMS to update params or submit anything. When cleanup is due it writes the cleanup plan and retires nothing.
 

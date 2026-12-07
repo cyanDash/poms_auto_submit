@@ -71,3 +71,9 @@ after it is replaced; see `docs/adr/0022-keep-one-worker-per-input-and-only-reti
 - "Nothing to clean, switch off" no longer exists. Definitions that cannot be inferred are an
   error and the switch stays on.
 - The section on test-launch output defnames is obsolete: there is no `output_definitions_*.txt`.
+
+## Update (2026-12-07): the 98% gate is gone
+
+Cleanup and the SBN Migration now wait until nothing is running at all, the
+same gate recovery has; see
+`docs/adr/0040-stage-wrap-up-owns-the-order-the-gates-and-the-switch.md`.

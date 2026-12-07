@@ -319,18 +319,25 @@ def test_claim_names_the_real_host_after_an_ambiguous_ssh_failure(tmp_path):
 
 # --- verification and the switch ---
 
-def test_all_verified_turns_the_switch_off(tmp_path):
+def test_it_is_finished_once_every_definition_is_verified_and_leaves_the_switch_alone(tmp_path):
     cfg = make_migration_cfg(tmp_path, ["d1", "d2"])
     ssh = FakeSsh()
     advance(cfg, ssh)
     finish(cfg, "d1")
     advance(cfg, ssh)
     assert records(cfg)["d1"]["status"] == "done"
-    assert state.read(cfg, "switch") is None
+    assert migration.is_finished(cfg) is False
     finish(cfg, "d2")
     advance(cfg, ssh)
-    assert state.read(cfg, "switch") is False
-    assert cfg["switch"] is False
+    assert migration.is_finished(cfg) is True
+    # Turning the switch off belongs to Stage Wrap-up (ADR-0040).
+    assert state.read(cfg, "switch") is None
+    assert cfg["switch"] is True
+
+
+def test_it_is_not_finished_without_recorded_definitions(tmp_path):
+    cfg = make_migration_cfg(tmp_path, [])
+    assert migration.is_finished(cfg) is False
 
 
 @pytest.mark.parametrize("text", [
@@ -484,41 +491,6 @@ def test_started_definition_is_not_rechecked(tmp_path):
     assert records(cfg)["d1"]["status"] == "running"
 
 
-# --- gating ---
-
-def snapshot(cfg):
-    return CampaignSnapshot(cfg, [], lambda *a: None)
-
-
-def test_migration_ready_after_cleanup_finished(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(max_splits=5, last_split=5)
-    assert snapshot(cfg).migration_ready() is True
-
-
-@pytest.mark.parametrize("change", [
-    {"do_migration": False}, {"last_split": 4},
-])
-def test_migration_not_ready(tmp_path, change):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(max_splits=5, last_split=5)
-    cfg.update(change)
-    assert snapshot(cfg).migration_ready() is False
-
-
-def test_migration_waits_for_cleanup_to_finish(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(max_splits=5, last_split=5)
-    state.write(cfg, "cleanup", {"finished": False})
-    assert snapshot(cfg).migration_ready() is False
-
-
-def test_finished_cleanup_does_not_run_again_when_migration_is_on(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(max_splits=5, last_split=5, do_recovery=False)
-    assert CampaignSnapshot(cfg, [{"submission_id": 1}], lambda *a: None).cleanup_ready() is False
-
-
 def test_cleanup_leaves_the_switch_on_when_migration_is_on(tmp_path):
     cfg = make_migration_cfg(tmp_path, ["x_reco1_sbnd", "x_larcvreco1_sbnd"])
     state.write(cfg, "cleanup", {})
@@ -585,18 +557,14 @@ def test_job_refuses_an_already_claimed_definition(tmp_path):
 
 # --- alerts: failures and the everything-done mail ---
 
-def test_everything_done_is_mailed_when_the_last_definition_is_verified_before_the_switch_goes_off(tmp_path, caplog):
+def test_the_last_verified_definition_raises_no_alert_of_its_own(tmp_path, caplog):
     caplog.set_level("INFO")
     cfg = make_migration_cfg(tmp_path, ["d1"])
     ssh = FakeSsh()
     advance(cfg, ssh)
-    assert alert_events(caplog) == []
     finish(cfg, "d1")
-
     advance(cfg, ssh)
-
-    assert alert_events(caplog) == ["everything done: migration verified, switch turning off"]
-    assert state.read(cfg, "switch") is False
+    assert alert_events(caplog) == []
 
 
 def test_cleanup_with_migration_on_does_not_mail_everything_done(tmp_path, caplog):
@@ -661,53 +629,6 @@ def test_a_sam_error_checking_locations_is_a_sam_failure(tmp_path, caplog):
     advance(cfg, FakeSsh(), sbnd=Counts(locate_error=OSError("SAM down")))
 
     assert failure_modes(caplog) == ["sam_error"]
-
-
-def test_migration_without_cleanup_follows_recovery_directly(tmp_path, caplog):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(do_cleanup=False, do_recovery=True, max_splits=5, last_split=5)
-    state.write(cfg, "cleanup", None)
-    state.write(cfg, "recovery_handled", True)
-    submissions = [{"submission_id": 1, "status": "Completed"}]
-    finished = lambda *a: Progress("finished", 100.0)
-
-    assert CampaignSnapshot(cfg, submissions, finished).migration_ready() is True
-    assert failure_modes(caplog) == []
-
-
-def test_migration_without_cleanup_waits_for_recovery(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(do_cleanup=False, do_recovery=True, max_splits=5, last_split=5)
-    state.write(cfg, "cleanup", None)
-    submissions = [{"submission_id": 1, "status": "Completed"}]
-
-    assert CampaignSnapshot(cfg, submissions, lambda *a: Progress("finished", 100.0)).migration_ready() is False
-
-
-def test_migration_without_cleanup_needs_no_recovery_when_recovery_is_off(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(do_cleanup=False, do_recovery=False, max_splits=5, last_split=5)
-    state.write(cfg, "cleanup", None)
-    submissions = [{"submission_id": 1, "status": "Completed"}]
-
-    assert CampaignSnapshot(cfg, submissions, lambda *a: Progress("finished", 100.0)).migration_ready() is True
-
-
-def test_migration_without_cleanup_waits_for_the_last_submission_to_finish(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(do_cleanup=False, do_recovery=False, max_splits=5, last_split=5)
-    state.write(cfg, "cleanup", None)
-    submissions = [{"submission_id": 1, "status": "Running", "jobsub_job_id": "1@s"}]
-
-    assert CampaignSnapshot(cfg, submissions, lambda *a: Progress("live", 60.0)).migration_ready() is False
-
-
-def test_migration_without_cleanup_does_not_start_before_any_submission(tmp_path):
-    cfg = make_migration_cfg(tmp_path)
-    cfg.update(do_cleanup=False, do_recovery=False, max_splits=5, last_split=5)
-    state.write(cfg, "cleanup", None)
-
-    assert snapshot(cfg).migration_ready() is False
 
 
 def test_the_job_gets_an_absolute_log_path_when_cache_dir_is_relative(tmp_path, monkeypatch):

@@ -19,13 +19,13 @@ esac
 """
 
 
-def run_script(tmp_path, *outputs, exists=False):
+def run_script(tmp_path, *outputs, exists=False, **extra_env):
     fake = tmp_path / "samweb"
     fake.write_text(FAKE_SAMWEB)
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}",
                FAKE_DIMENSION_FILE=str(tmp_path / "dimension.txt"),
-               FAKE_CALLS_FILE=str(tmp_path / "calls.txt"), FAKE_EXISTS="1" if exists else "")
+               FAKE_CALLS_FILE=str(tmp_path / "calls.txt"), FAKE_EXISTS="1" if exists else "", **extra_env)
     return subprocess.run(
         ["bash", str(SCRIPT), "input_ds", "camp", str(tmp_path / "prestage.log"), *outputs],
         capture_output=True, text=True, env=env,
@@ -68,3 +68,14 @@ def test_an_existing_recovery_definition_is_reused(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "create-definition" not in (tmp_path / "calls.txt").read_text().split()
     assert result.stdout.strip().splitlines()[-1] == "input_ds_camp_recovery_campaign"
+
+
+def test_the_threshold_comes_from_the_environment_when_set(tmp_path):
+    result = run_script(tmp_path, "out_a", RATIO_THRESHOLD="0.5")
+    assert result.stdout.splitlines()[1] == "0.5"
+
+
+def test_the_threshold_defaults_to_0_98_when_run_by_hand(tmp_path, monkeypatch):
+    monkeypatch.delenv("RATIO_THRESHOLD", raising=False)
+    result = run_script(tmp_path, "out_a")
+    assert result.stdout.splitlines()[1] == "0.98"

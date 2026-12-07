@@ -1,7 +1,8 @@
 """migration: mirrors a cleaned Campaign Stage's Output Definitions from SBND
-SAM to SBN SAM, one per GPVM, then turns the stage off. advance() is the
-module's one interface for the hourly run: it starts and polls detached jobs
-and returns. See docs/adr/0027-sbn-migration-over-ssh-with-private-ticket.md.
+SAM to SBN SAM, one per GPVM. advance() is the hourly step: it starts and
+polls detached jobs and returns; is_finished() says whether every Output
+Definition is verified in SBN. Turning the stage off belongs to
+stage_wrap_up.py. See docs/adr/0027-sbn-migration-over-ssh-with-private-ticket.md.
 """
 
 import hashlib
@@ -364,25 +365,26 @@ def _advance_with(cfg, definitions, ticket, ssh, sbnd, sbn, sleep, dry_run, loca
             definition, records[definition]["log"],
             extra={"failure": "migration_failed", "detail": f"{definition} failed, log {records[definition]['log']}"},
         )
-    if all(records.get(d, {}).get("status") == DONE for d in definitions):
-        from poms_auto_submit import persist_switch
-
-        logging.info(
-            "migration: all %d definition(s) verified -- everything is done", len(definitions),
-            extra={"alert": "everything done: migration verified, switch turning off"},
-        )
-        persist_switch(cfg, False)
-        cfg["switch"] = False
-        logging.info("migration: all %d definition(s) verified -- switch turned off", len(definitions))
+    if _all_done(definitions, records):
+        logging.info("migration: all %d definition(s) verified", len(definitions))
     return not (failed or held)
+
+
+def _all_done(definitions, records):
+    return bool(definitions) and all(records.get(d, {}).get("status") == DONE for d in definitions)
+
+
+def is_finished(cfg):
+    """Whether every recorded Output Definition is verified in SBN."""
+    definitions = [entry["name"] for entry in output_definitions.recorded_output_definitions(cfg)]
+    return _all_done(definitions, state.read(cfg, SECTION, {}) or {})
 
 
 def advance(
     cfg, dry_run=False, ssh=None, ticket=None, ticket_factory=None, sleep=time.sleep, sbnd=None, sbn=None,
     local_host=None,
 ):
-    """One hourly step: polls started jobs, starts the rest, and turns the
-    switch off once every Output Definition is verified in SBN. A dry run
+    """One hourly step: polls started jobs and starts the rest. A dry run
     only reads. Returns False when something needs attention."""
     if cfg["experiment"] != SOURCE_EXPERIMENT:
         logging.error(

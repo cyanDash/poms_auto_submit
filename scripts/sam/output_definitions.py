@@ -78,6 +78,25 @@ def recorded_output_definitions(cfg):
     return []
 
 
+def output_completion(cfg, input_dataset, sam):
+    """The percentage of the original Input Dataset's files that are parents
+    of files in each recorded depth-one Output Definition, the lowest of
+    them; None when none is recorded or the input has no files.
+    `input_dataset` is the stage's dataset, the Recovery Dataset included.
+    Raises on a SAM failure."""
+    names = [d["name"] for d in recorded_output_definitions(cfg) if d["depth"] == 1]
+    if not names:
+        return None
+    original = _original_input_dataset(input_dataset, cfg["campaign_name"])
+    total = sam.countFiles(defname=original)
+    if total <= 0:
+        return None
+    done = min(
+        sam.countFiles(dimensions=f"defname: {original} and isparentof: (defname: {name})") for name in names
+    )
+    return 100.0 * done / total
+
+
 def get_output_definitions(cfg, session, sam, dry_run=False):
     """The Campaign Stage's Output Definitions as [{name, depth}]: what the
     State File holds, else inferred and recorded. A flat list of names is

@@ -14,7 +14,8 @@
 set -uo pipefail
 
 # Fixed engineering constants, not per-campaign policy knobs.
-RATIO_THRESHOLD="0.98"          # TODO.md step 5
+# recovery.py passes recovery.RATIO_THRESHOLD; the default is for a run by hand.
+RATIO_THRESHOLD="${RATIO_THRESHOLD:-0.98}"  # TODO.md step 5
 DATA_CAMPAIGN_MARKER="data_EventBuilder"  # TODO.md step 6
 PRESTAGE_PARALLEL="5"           # TODO.md step 6, matches setup_recovery.sh
 

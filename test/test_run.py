@@ -42,16 +42,14 @@ class FakeSnapshot:
     def record_stuck(self):
         pass
 
-    def cleanup_ready(self):
-        return self._cleanup() if callable(self._cleanup) else self._cleanup
+    # Stage Wrap-up's gates: `cleanup` or `recovery` true means nothing is
+    # still running, so the step its cfg flag enables may start.
+    def has_submissions(self):
+        return True
 
-    def recovery_ready(self):
-        return self._recovery
-
-    migration = False
-
-    def migration_ready(self):
-        return self.migration
+    def any_still_running(self):
+        ready = self._cleanup() if callable(self._cleanup) else self._cleanup
+        return not (ready or self._recovery)
 
 
 def patch_snapshot(monkeypatch, plan=(), cleanup=False, recovery=False, output_expected=False):
@@ -129,11 +127,35 @@ def test_run_calls_recovery_when_submit_next_slice_returns_none(monkeypatch, tmp
     calls = []
     monkeypatch.setattr(psc.recovery, "evaluate_and_run_recovery", lambda cfg, session: calls.append((cfg, session)))
 
-    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=0)
+    cfg = make_cfg(
+        config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
+        last_split=2, max_splits=5, do_recovery=True,
+    )
     psc.run(cfg, dry_run=False)
 
     assert len(calls) == 1
     assert calls[0] == (cfg, recording)
+
+
+def test_poms_running_out_of_splits_leaves_no_splits_for_good(monkeypatch, tmp_path):
+    # POMS's "no more splits" is final: max_splits drops to last_split (ADR-0040),
+    # so later runs go to Stage Wrap-up instead of asking POMS again.
+    config_path = make_config_file(tmp_path)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: RecordingSessionNoMoreSplits())
+    patch_snapshot(monkeypatch, plan=[True])
+    wrap_ups = []
+    monkeypatch.setattr(psc.stage_wrap_up, "advance", lambda cfg, session, snapshot, dry_run=False: wrap_ups.append(dry_run))
+
+    cfg = make_cfg(
+        config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
+        last_split=2, max_splits=5,
+    )
+    psc.run(cfg, dry_run=False)
+
+    assert cfg["max_splits"] == 2 and state.read(cfg, "max_splits") == 2
+    assert psc.no_splits_left(cfg)
+    assert wrap_ups == [False]
 
 
 def test_run_does_not_call_recovery_when_not_ready(monkeypatch, tmp_path):
@@ -175,13 +197,18 @@ def run_with_cleanup_gate(monkeypatch, tmp_path, ready, dry_run):
     monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
     monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: SESSION)
     patch_snapshot(monkeypatch, plan=[], cleanup=ready)
+    monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
+    monkeypatch.setattr(psc, "infer_output_definitions", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(
         psc.cleanup, "run_cleanup",
         lambda cfg, session, dry_run=False: calls.append((cfg, session, dry_run)),
     )
 
-    cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=0)
+    cfg = make_cfg(
+        config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
+        last_split=5, max_splits=5, do_cleanup=True,
+    )
     psc.run(cfg, dry_run=dry_run)
     return cfg, calls
 
@@ -223,8 +250,9 @@ def test_run_survives_straggler_cache_write_failure(monkeypatch):
     monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
     monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: types.SimpleNamespace(
         get_progress=lambda: [], campaign_stage_id=42))
-    patch_snapshot(monkeypatch, plan=[], cleanup=lambda: ready.append(1) or False)
+    patch_snapshot(monkeypatch, plan=[])
     ready = []
+    monkeypatch.setattr(psc.stage_wrap_up, "advance", lambda *a, **k: ready.append(1))
 
     def boom(*a, **k):
         raise FileNotFoundError("no cache_dir")
@@ -723,13 +751,13 @@ def test_a_run_that_does_migration_points_at_the_migration_logs(monkeypatch, tmp
     monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: SESSION)
     patch_snapshot(monkeypatch, plan=[])
     monkeypatch.setattr(psc.CampaignSnapshot, "take", classmethod(
-        lambda cls, cfg, session, get_condor_progress=None: type("S", (FakeSnapshot,), {"migration": True})([], False, False)))
+        lambda cls, cfg, session, get_condor_progress=None: FakeSnapshot([], True, False)))
     monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
     monkeypatch.setattr(psc, "infer_output_definitions", lambda *a, **k: None)
     calls = []
-    monkeypatch.setattr(psc.migration, "advance", lambda cfg, dry_run=False: calls.append(dry_run))
+    monkeypatch.setattr(psc.stage_wrap_up.migration, "advance", lambda cfg, dry_run=False: calls.append(dry_run))
     cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
-                   max_splits=5, last_split=5)
+                   max_splits=5, last_split=5, do_migration=True)
 
     psc.run(cfg, dry_run=False)
 
@@ -748,3 +776,18 @@ def test_stalled_submissions_are_removed_only_when_a_recovery_follows(monkeypatc
     psc._manage_stragglers(make_cfg(do_recovery=do_recovery), object(), dry_run=False)
 
     assert calls == [may_remove]
+
+
+def test_the_stalled_jobs_mail_reads_completion_against_the_stages_dataset(monkeypatch):
+    seen = []
+    monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: seen.append(k["output_completion"]()))
+    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment, sam=None: "sam")
+    monkeypatch.setattr(
+        psc.output_definitions, "output_completion",
+        lambda cfg, dataset, sam: (dataset, sam),
+    )
+    session = types.SimpleNamespace(get_stage_params=lambda: {"dataset": "in_ds_camp_recovery_campaign"})
+
+    psc._manage_stragglers(make_cfg(), object(), dry_run=False, session=session)
+
+    assert seen == [("in_ds_camp_recovery_campaign", "sam")]

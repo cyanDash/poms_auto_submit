@@ -28,3 +28,9 @@ For any other split type, or when SAM cannot count the files (logged as the
   set it by hand to ceil(files / N) (BNB Respin: 1).
 - Editing `max_splits` in the ini after recovery has no effect; edit or delete
   the State File's `max_splits`.
+
+## Update (2026-12-07): a second writer
+
+`max_splits` is also set to `last_split` when POMS answers "no more splits"
+first, so the stage counts as having no splits left from then on; see
+`docs/adr/0040-stage-wrap-up-owns-the-order-the-gates-and-the-switch.md`.
