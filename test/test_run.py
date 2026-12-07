@@ -456,7 +456,7 @@ def test_an_inference_failure_is_logged_with_its_mode(monkeypatch, tmp_path, cap
 
 
 def test_a_failed_straggler_check_is_a_straggler_failure(monkeypatch, caplog):
-    def fail(cfg, snapshot, dry_run=False):
+    def fail(cfg, snapshot, **kwargs):
         raise OSError("disk")
 
     monkeypatch.setattr(psc.stragglers, "manage", fail)
@@ -735,3 +735,16 @@ def test_a_run_that_does_migration_points_at_the_migration_logs(monkeypatch, tmp
 
     assert calls == [False]
     assert cfg["log_pointers"] == [psc.MIGRATION_POINTER]
+
+
+@pytest.mark.parametrize("do_recovery, handled, may_remove", [
+    (True, False, True), (True, True, False), (False, False, False),
+])
+def test_stalled_submissions_are_removed_only_when_a_recovery_follows(monkeypatch, tmp_path, do_recovery, handled, may_remove):
+    calls = []
+    monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: calls.append(k["may_remove"]))
+    monkeypatch.setattr(psc.recovery, "is_handled", lambda cfg: handled)
+
+    psc._manage_stragglers(make_cfg(do_recovery=do_recovery), object(), dry_run=False)
+
+    assert calls == [may_remove]

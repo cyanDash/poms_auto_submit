@@ -121,7 +121,7 @@ def test_a_clean_run_exits_0_and_mails_nothing(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("mode, code", [
     ("crash", 1), ("output_definitions", 10), ("recovery_failed", 11), ("cleanup_failed", 12),
-    ("unconfirmed_launch", 13), ("launch_failed", 14), ("migration_failed", 15), ("poms_unavailable", 20), ("sam_error", 21), ("straggler_failed", 22), ("migration_held", 23),
+    ("unconfirmed_launch", 13), ("launch_failed", 14), ("migration_failed", 15), ("poms_unavailable", 20), ("sam_error", 21), ("straggler_failed", 22), ("migration_held", 23), ("stalled_jobs", 24),
 ])
 def test_each_failure_mode_has_its_own_exit_code(monkeypatch, tmp_path, mode, code):
     alerter, _ = make_failing_alerter(tmp_path, monkeypatch)
@@ -282,3 +282,16 @@ def test_describe_names_the_exception_and_cuts_a_long_message():
     assert alert.describe(RuntimeError("bad\nsecond line")) == "RuntimeError: bad"
     assert alert.describe(KeyError()) == "KeyError"
     assert len(alert.describe(ValueError("x" * 300))) == 80
+
+
+def test_stalled_jobs_mails_only_after_six_runs_in_a_row(monkeypatch, tmp_path):
+    alerter, sent = make_failing_alerter(tmp_path, monkeypatch)
+    for _ in range(5):
+        alerter.reset()
+        fail("stalled_jobs", detail="submission 1: 45 job(s) with no progress for the last 5 hour(s). Stop the submission?")
+        alerter.finish()
+    assert sent == []
+    alerter.reset()
+    fail("stalled_jobs", detail="submission 1: 45 job(s) with no progress for the last 6 hour(s). Stop the submission?")
+    alerter.finish()
+    assert subjects(sent) == ["no job progress: submission 1: 45 job(s) with no progress for the last 6 hour(s). Stop the submission?"]

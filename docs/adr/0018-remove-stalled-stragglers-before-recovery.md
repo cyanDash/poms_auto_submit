@@ -30,3 +30,9 @@ removed jobs' input files simply land in the Recovery Dataset.
 
 The file described above is now one section of the per-ini state file; see
 `docs/adr/0020-one-consolidated-state-file-per-config.md`.
+
+## Update (2026-12-07): removal only when a recovery follows
+
+Removal now happens only when `do_recovery` is on and recovery is not yet
+handled; otherwise a stalled Submission is reported, not removed. See
+`docs/adr/0039-remove-stalled-jobs-only-before-a-recovery.md`.

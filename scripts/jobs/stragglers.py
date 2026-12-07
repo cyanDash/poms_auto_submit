@@ -1,5 +1,7 @@
 """Track Stragglers and condor_rm the ones that stall, so recovery starts with
-nothing running. See docs/adr/0018-remove-stalled-stragglers-before-recovery.md."""
+nothing running. When no recovery follows, a stalled Straggler is never
+removed (its inputs would be lost); the operator is told instead. See
+docs/adr/0018-remove-stalled-stragglers-before-recovery.md and docs/adr/0039."""
 
 import logging
 from datetime import datetime
@@ -26,14 +28,17 @@ def _load(cfg):
         return {}
 
 
-def manage(cfg, snapshot, remove=None, dry_run=False, now=None):
+def manage(cfg, snapshot, *, may_remove, remove=None, dry_run=False, now=None):
     """One run's Straggler pass over a CampaignSnapshot. Only call once no
-    splits are left. A condor_q error changes no records; a dry run logs what
-    it would remove and writes nothing."""
+    splits are left. `may_remove` is whether a recovery follows: if not, a
+    stalled Straggler is kept and logged as a `stalled_jobs` failure on every
+    stalled run. A condor_q error changes no records; a dry run logs what it
+    would remove and writes nothing."""
     if not cfg.get("state_file"):
         return
     remove = remove or condor_rm.remove
-    now = (now or datetime.now()).isoformat(timespec="seconds")
+    moment = now or datetime.now()
+    now = moment.isoformat(timespec="seconds")
     previous = _load(cfg)
 
     if snapshot.condor_error:
@@ -55,8 +60,11 @@ def manage(cfg, snapshot, remove=None, dry_run=False, now=None):
             )
             continue
 
-        record = _advance(record, progress.unfinished, now)
-        if record["stagger_count"] >= STAGGER_LIMIT:
+        record = _advance(record, progress.unfinished, now, any_drop=not may_remove)
+        if not may_remove:
+            if record["stagger_count"]:
+                _report_stall(s, record, moment)
+        elif record["stagger_count"] >= STAGGER_LIMIT:
             if _remove(cfg, s, record, remove, dry_run):
                 continue
         current[sid] = record
@@ -65,21 +73,40 @@ def manage(cfg, snapshot, remove=None, dry_run=False, now=None):
         state.write(cfg, "stragglers", current)
 
 
-def _advance(record, unfinished, now):
+def _advance(record, unfinished, now, any_drop=False):
+    """`any_drop`: one finished job since the last run counts as progress,
+    instead of a drop of STAGGER_DROP below the expected count."""
     if record is None:
         return {
             "current_unfinished": unfinished, "expected_unfinished": unfinished - STAGGER_DROP,
-            "stagger_count": 0, "first_tracked": now, "updated": now,
+            "stagger_count": 0, "first_tracked": now, "updated": now, "last_progress": now,
         }
     record = dict(record)
-    record["current_unfinished"] = unfinished
     record["updated"] = now
-    if unfinished <= record["expected_unfinished"]:
+    previous = record["current_unfinished"]
+    record["current_unfinished"] = unfinished
+    progressed = unfinished < previous if any_drop else unfinished <= record["expected_unfinished"]
+    if progressed:
         record["stagger_count"] = 0
         record["expected_unfinished"] = unfinished - STAGGER_DROP
+        record["last_progress"] = now
     else:
         record["stagger_count"] += 1
     return record
+
+
+def _report_stall(s, record, moment):
+    """Log a stalled Straggler that will not be removed. The mail goes out
+    once the `stalled_jobs` streak reaches its threshold (alert.MODES)."""
+    since = record.get("last_progress") or record.get("first_tracked") or record["updated"]
+    hours = max(0, round((moment - datetime.fromisoformat(since)).total_seconds() / 3600))
+    detail = "submission %s: %d job(s) with no progress for the last %d hour(s). Stop the submission?" % (
+        s.get("submission_id"), record["current_unfinished"], hours,
+    )
+    logging.warning(
+        "%s Not removed automatically: no recovery follows, so its inputs would be lost.", detail,
+        extra={"failure": "stalled_jobs", "detail": detail, "submission_id": s.get("submission_id")},
+    )
 
 
 def _remove(cfg, s, record, remove, dry_run):

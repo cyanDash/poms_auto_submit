@@ -104,8 +104,11 @@ def plan_next_slices(cfg, session, get_condor_progress=None, dry_run=False):
 
 
 def _manage_stragglers(cfg, snapshot, dry_run):
+    # Removing a stalled Submission only helps when a recovery will rerun its
+    # inputs; after that its inputs would be lost (ADR-0039).
+    may_remove = cfg["do_recovery"] and not recovery.is_handled(cfg)
     try:
-        stragglers.manage(cfg, snapshot, dry_run=dry_run)
+        stragglers.manage(cfg, snapshot, may_remove=may_remove, dry_run=dry_run)
     except OSError:
         logging.exception(
             "trailing job check failed -- continuing with cleanup and recovery", extra={"failure": "straggler_failed"},
