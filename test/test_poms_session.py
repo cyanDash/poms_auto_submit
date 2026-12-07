@@ -353,14 +353,14 @@ def test_get_stage_params_finds_named_stage():
         {"name": "other_stage", "dataset": "other_dataset"},
         {"name": "test_stage", "dataset": "target_dataset"},
     ]
-    session = make_session(show_campaign_stages=lambda campaign_name: (True, {"campaign_stages": stages}))
+    session = make_session(show_campaign_stages=lambda campaign_name, **views: (True, {"campaign_stages": stages}))
 
     assert session.get_stage_params() == {"name": "test_stage", "dataset": "target_dataset"}
 
 
 def test_get_stage_params_raises_when_stage_not_found():
     session = make_session(
-        show_campaign_stages=lambda campaign_name: (True, {"campaign_stages": [{"name": "other_stage"}]}),
+        show_campaign_stages=lambda campaign_name, **views: (True, {"campaign_stages": [{"name": "other_stage"}]}),
     )
 
     with pytest.raises(RuntimeError):
@@ -813,3 +813,17 @@ def test_submit_next_slice_keeps_polling_while_the_submission_is_new(monkeypatch
     session = make_session(submission_details=lambda experiment, role, submission_id: next(answers))
 
     assert session.submit_next_slice() == "555"
+
+
+def test_get_stage_params_also_finds_the_stage_of_an_inactive_campaign():
+    # POMS hides inactive campaigns' stages unless the view says otherwise.
+    seen = []
+
+    def show(campaign_name, **views):
+        seen.append(views)
+        active_only = not views.get("view_inactive")
+        return True, {"campaign_stages": [] if active_only else [{"name": "test_stage", "dataset": "ds"}]}
+
+    session = make_session(show_campaign_stages=show)
+    assert session.get_stage_params()["dataset"] == "ds"
+    assert seen[0]["update_view"] and seen[0]["view_active"] and seen[0]["view_inactive"]

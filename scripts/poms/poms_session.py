@@ -41,6 +41,14 @@ ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
 # its POMS Status, plus any POMS-active one of any age. A fixed constant, not
 # a config knob.
 SUBMISSION_WINDOW = timedelta(hours=72)
+
+# show_campaign_stages() lists only active Campaigns by default; with
+# update_view set, POMS takes the view_* flags as given instead (and saves
+# nothing). See docs/poms_client_gotchas.md.
+ALL_CAMPAIGNS_VIEW = {
+    "update_view": "1", "view_active": "view_active", "view_inactive": "view_inactive",
+    "view_mine": "1", "view_others": "1", "view_production": "view_production",
+}
 LAUNCH_SOURCE_MAX_WINDOWS = 12
 
 
@@ -225,8 +233,9 @@ class PomsSession:
         }
 
     def get_stage_params(self):
-        """Read the current params for the target Campaign Stage."""
-        ok, resp = self.pc.show_campaign_stages(campaign_name=self.cfg["campaign_name"])
+        """Read the current params for the target Campaign Stage, whether its
+        Campaign is active or not."""
+        ok, resp = self.pc.show_campaign_stages(campaign_name=self.cfg["campaign_name"], **ALL_CAMPAIGNS_VIEW)
         if not ok:
             raise RuntimeError("show_campaign_stages failed")
         for stage in resp.get("campaign_stages", []):

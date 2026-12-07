@@ -282,7 +282,16 @@ different `MT_*` values, so `get_launch_command()` prefers a Submission
 without it.
 
 `show_campaign_stages()` returns no stages for an inactive campaign (checked
-live 2026-11-15), so a lookup by campaign and stage name cannot reach it.
+live 2026-11-15) by default. The server (`StagesPOMS.show_campaign_stages`)
+applies default view flags (active only, the caller's role) unless
+`update_view` is given, in which case it takes `view_active`,
+`view_inactive`, `view_mine`, `view_others`, `view_analysis` and
+`view_production` as passed; `update_view` saves nothing. Passing
+`update_view=1` with both `view_active` and `view_inactive` (and both
+`view_mine`/`view_others`, `view_production`) finds the stage of an
+inactive campaign: checked live 2026-12-07, `decode_reco1` (27074) of
+`SBND2026A_gen1_Run1_Post1e20_beamlight_DATA`. `PomsSession.get_stage_params()`
+does this (`ALL_CAMPAIGNS_VIEW`).
 `PomsSession.get_submission_source(id)` reads one Submission instead:
 `command_executed` and `campaign_stage_snapshot_obj["dataset"]` of
 `submission_details(id)["submission"]` (`docs/raw/submission_details_3179008.json`).
