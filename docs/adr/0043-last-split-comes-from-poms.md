@@ -41,3 +41,10 @@ by it. The window is seconds, and the operator judged the risk very low.
   (`docs/poms_client_gotchas.md`); POMS treats the two alike.
 - Every run makes one more `show_campaign_stages` call, plus one per slice
   launched.
+
+## Confirmed live (2026-12-07)
+
+A real launch on `reco2_caf` (27304) with `-Oglobal.sam_dataset` blank:
+502 at 5:00, Submission 3190983 found at 7:10 (ADR-0044), `LaunchFailed`
+10 s later, `set cs_last_split=0`; POMS read back 0 afterwards. Raw output:
+`docs/raw/launch_failed_then_set_back_3190983.txt`.
