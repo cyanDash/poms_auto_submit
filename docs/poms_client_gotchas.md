@@ -1,7 +1,7 @@
 # poms_client gotchas
 
 Facts about the vendored/CVMFS `poms_client` library (and the POMS server
-behind it) that `scripts/poms_session.py` exists to hide from the rest of the
+behind it) that `scripts/poms/poms_session.py` exists to hide from the rest of the
 codebase. Read this before touching `poms_session.py` — several lines there
 look like they could be simplified but exist to route around one of these.
 
@@ -55,7 +55,7 @@ actually returns. Confirmed live against production POMS:
   taken on *every* error response, not just tracebacks, and mangles the real
   error body down to almost nothing before raising `RuntimeError`. To see
   what the server actually said, bypass `make_poms_call()` — see
-  `raw_poms_call()` in `scripts/poms_raw_client.py`, which replicates its
+  `raw_poms_call()` in `scripts/poms/poms_raw_client.py`, which replicates its
   auth/POST logic without the buggy formatting. Both `PomsSession.submit_next_slice()`
   (production) and `test/debug_raw_call.py` (manual debugging) call it — see
   "Distinguishing a genuine campaign end from a real failure" below.
@@ -171,7 +171,7 @@ Because of `make_poms_call()`'s mangling bug above, this text is unreachable
 through the normal call path — by the time `make_poms_call()` raises, the
 body has already been sliced down to nothing. `submit_next_slice()` therefore
 no longer calls `pc.make_poms_call()` at all: it calls `raw_poms_call(pc,
-"launch_jobs", ...)` (`scripts/poms_raw_client.py`, mirroring
+"launch_jobs", ...)` (`scripts/poms/poms_raw_client.py`, mirroring
 `make_poms_call()`'s auth+POST plumbing verbatim, minus the buggy formatting)
 so it can check the real body for `NO_MORE_SPLITS_MARKER`. A match returns
 `None` (treated by `poms_auto_submit.py`'s `run()` as graceful campaign
@@ -268,7 +268,73 @@ every submission gets whatever subgroup `test_param_overrides` says — never
 `command_executed` (`SUBGROUP_COMMAND_PATTERN` in `poms_session.py`), not
 out of either `param_overrides` variant.
 
-## samweb CLI output shapes (scripts/run_recovery.sh)
+## `command_executed` is URL-quoted and carries the postscript, `MT_*` and version
+
+`details["submission"]["command_executed"]` is partly URL-quoted (the
+`--prescript-unquote`/`--postscript-unquote` arguments: `export%20MT_SAMPLE%3D...`).
+`PomsSession.get_launch_command()` returns it unquoted. It holds everything
+`scripts/sam/output_definitions.py` needs to name a stage's outputs: the
+postscript path (`-f dropbox:///.../metadata_postscripts*.sh`; a
+`metadata_prescripts.sh` is passed the same way), the `export MT_*=` values
+and `--mdappversion`. Untrimmed capture: `docs/raw/submission_details_3144257.json`.
+A Test Launch's `submission_params` has `test: 1` and its command can carry
+different `MT_*` values, so `get_launch_command()` prefers a Submission
+without it.
+
+`show_campaign_stages()` returns no stages for an inactive campaign (checked
+live 2026-11-15) by default. The server (`StagesPOMS.show_campaign_stages`)
+applies default view flags (active only, the caller's role) unless
+`update_view` is given, in which case it takes `view_active`,
+`view_inactive`, `view_mine`, `view_others`, `view_analysis` and
+`view_production` as passed; `update_view` saves nothing. Passing
+`update_view=1` with both `view_active` and `view_inactive` (and both
+`view_mine`/`view_others`, `view_production`) finds the stage of an
+inactive campaign: checked live 2026-12-07, `decode_reco1` (27074) of
+`SBND2026A_gen1_Run1_Post1e20_beamlight_DATA`. `PomsSession.get_stage_params()`
+does this (`ALL_CAMPAIGNS_VIEW`).
+`PomsSession.get_submission_source(id)` reads one Submission instead:
+`command_executed` and `campaign_stage_snapshot_obj["dataset"]` of
+`submission_details(id)["submission"]` (`docs/raw/submission_details_3179008.json`).
+
+## samweb_client shapes (scripts/sam/output_definitions.py)
+
+- `listFiles(defname=<name>)` — a generator of file names.
+- `getFileLineage("children", <file>)` — a list of `{file_name, file_id}`
+  (`docs/raw/sam_lineage.json`, `children_of_parent`).
+- `getMultipleMetadata(<names>)` — a list of metadata dicts like
+  `docs/raw/sam_getMetadata_reco1.json`; a file SAM does not know is left
+  out, not an error.
+
+## A retired file is gone from every SAM query but its parent's children
+
+Probed read-only on 2026-10-13 (`docs/raw/sam_retired_file_2026-10-13.txt`).
+SAM answers for a retired file exactly as for a file it never had:
+
+- `getMetadata(f)`, `getFileLineage("children", f)`,
+  `getFileLineage("parents", f)` and `locateFile(f)` raise
+  `samweb_client.exceptions.FileNotFound`.
+- `getMultipleMetadata([f])` leaves it out.
+- `listFiles` never returns it, not even with `availability: retired` or
+  `availability: anylocation`. A definition built on
+  `availability: retired` is therefore empty.
+- `getFileLineage("children", <its parent>)` still lists it. This is the
+  only query that shows it.
+
+What follows for this repo:
+
+- A list of children can hold names that cannot be read. Code that walks
+  down the lineage must take `FileNotFound` on such a child as "nothing to
+  read here" (`output_definitions._children`, `duplicate_cleanup._children`).
+  `sam_client.is_file_not_found()` matches the exception by class name.
+- A retired file's Dataset.Tag and parents cannot be read. A file under a
+  retired parent can be recognised (its own metadata names a parent SAM does
+  not have), but its input cannot be found through that parent.
+- Retired files cannot be found again through SAM. Cleanup writes their
+  full paths to `logs/<campaign_name>/cleanup/<definition>_retired_files.txt`
+  before it retires them (docs/adr/0022).
+- `test/helpers.py`'s `FakeSam` behaves this way.
+
+## samweb CLI output shapes (scripts/recovery/run_recovery.sh)
 
 Confirmed live 2026-09-02 against
 `aurora_SBND2026A_gen2_BNBLight_DevSample_prodgenie_corsika_proton_rockbox0p1_sbnd_CV_v10_14_02_03_reco1_sbnd`
@@ -332,7 +398,7 @@ against it correctly came back empty):
 samweb list-definition-files <big_dataset> | head -10 > files.txt
 samweb create-definition <small_dataset> "file_name $(paste -sd, files.txt)"
 ```
-This does **not** affect `scripts/run_recovery.sh`'s own recovery dataset:
+This does **not** affect `scripts/recovery/run_recovery.sh`'s own recovery dataset:
 its dimension (`not isparentof: (...)`) is a real membership predicate over
 the *original* input dataset, not a nested `defname:` wrapped in `with
 limit/offset`, so it isn't subject to this composition trap.

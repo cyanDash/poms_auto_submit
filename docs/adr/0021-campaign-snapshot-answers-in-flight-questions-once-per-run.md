@@ -36,3 +36,11 @@ within one run, and the helpers (`_plan`, `_next_slice_count`, `_plan_subgroups`
 
 The `poms_auto_submit` <-> `recovery`/`cleanup` import cycle and a dedicated
 `condor_q` seam wait until the recovery and cleanup steps are reworked.
+
+## Update (2026-12-07): readiness left the snapshot
+
+`recovery_ready`, `cleanup_ready` and `migration_ready` moved to Stage
+Wrap-up (`scripts/jobs/stage_wrap_up.py`), which asks the snapshot only
+`has_submissions()` and `any_still_running()`. See
+`docs/adr/0040-stage-wrap-up-owns-the-order-the-gates-and-the-switch.md`.
+The import cycle named under "Deferred" is still open.

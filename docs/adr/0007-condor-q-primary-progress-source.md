@@ -130,3 +130,8 @@ recently either (e.g. a broader POMS/SAM outage, not just `pct_complete`)
 could compute a proxy off equally-stale data. Not guarded against — layer 2
 only exists as a second-line fallback for when `condor_q` is briefly
 unavailable, not as the primary defense this ADR is about.
+
+## Update (2026-12-07): `undefined` node counts
+
+Since ADR-0041 a DAG in the queue whose node counts read `undefined` is
+`live` at 0%, not "no data": no data now means the DAG has left the queue.

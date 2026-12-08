@@ -1,4 +1,5 @@
 import json
+import logging
 import types
 from datetime import datetime
 
@@ -352,14 +353,14 @@ def test_get_stage_params_finds_named_stage():
         {"name": "other_stage", "dataset": "other_dataset"},
         {"name": "test_stage", "dataset": "target_dataset"},
     ]
-    session = make_session(show_campaign_stages=lambda campaign_name: (True, {"campaign_stages": stages}))
+    session = make_session(show_campaign_stages=lambda campaign_name, **views: (True, {"campaign_stages": stages}))
 
     assert session.get_stage_params() == {"name": "test_stage", "dataset": "target_dataset"}
 
 
 def test_get_stage_params_raises_when_stage_not_found():
     session = make_session(
-        show_campaign_stages=lambda campaign_name: (True, {"campaign_stages": [{"name": "other_stage"}]}),
+        show_campaign_stages=lambda campaign_name, **views: (True, {"campaign_stages": [{"name": "other_stage"}]}),
     )
 
     with pytest.raises(RuntimeError):
@@ -769,6 +770,35 @@ def test_submit_next_slice_does_not_fetch_launch_log_by_default(monkeypatch):
     assert session.submit_next_slice() == "555"
 
 
+def test_the_jobsub_id_wait_is_300_seconds():
+    assert poms_session.JOBSUB_ID_MAX_WAIT_SECONDS == 300
+
+
+def test_giving_up_on_the_jobsub_id_logs_an_unconfirmed_launch(monkeypatch, caplog):
+    clock = iter(range(0, 100000, 400))
+    monkeypatch.setattr(poms_session.time, "monotonic", lambda: next(clock))
+    fake_raw_poms_call(monkeypatch, (REAL_LAUNCH_JOBS_URL, 303))
+    session = make_session(
+        submission_details=lambda experiment, role, submission_id: (True, {"submission": {}, "history": [{"status_id": 1000}], "statusmap": {"1000": "New"}}),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        session.submit_next_slice()
+
+    events = [(r.failure, r.detail, r.submission_id) for r in caplog.records if hasattr(r, "failure")]
+    assert events == [("unconfirmed_launch", "no jobsub_job_id after 300s", "555")]
+
+
+def test_resolving_the_stage_id_logs_it_for_the_alert_link(caplog):
+    session = make_session()
+
+    with caplog.at_level(logging.INFO):
+        assert session.campaign_stage_id == 42
+        session.campaign_stage_id
+
+    assert [r.campaign_stage_id for r in caplog.records if hasattr(r, "campaign_stage_id")] == [42]
+
+
 # Real shape (confirmed live, 2026-11-15, submission 3181392): the current
 # Status is the last `history` entry's status_id, named by `statusmap`.
 STATUSMAP = {"1000": "New", "2000": "LaunchFailed", "4000": "Running"}
@@ -805,3 +835,17 @@ def test_submit_next_slice_keeps_polling_while_the_submission_is_new(monkeypatch
     session = make_session(submission_details=lambda experiment, role, submission_id: next(answers))
 
     assert session.submit_next_slice() == "555"
+
+
+def test_get_stage_params_also_finds_the_stage_of_an_inactive_campaign():
+    # POMS hides inactive campaigns' stages unless the view says otherwise.
+    seen = []
+
+    def show(campaign_name, **views):
+        seen.append(views)
+        active_only = not views.get("view_inactive")
+        return True, {"campaign_stages": [] if active_only else [{"name": "test_stage", "dataset": "ds"}]}
+
+    session = make_session(show_campaign_stages=show)
+    assert session.get_stage_params()["dataset"] == "ds"
+    assert seen[0]["update_view"] and seen[0]["view_active"] and seen[0]["view_inactive"]

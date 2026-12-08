@@ -1,6 +1,8 @@
+import pytest
 """Straggler tracking and condor_rm removal; see docs/adr/0018."""
 
 import json
+from helpers import failure_modes
 import logging
 
 import stragglers
@@ -23,11 +25,12 @@ class Env:
         self.removed = []
         self.remove_result = True
 
-    def run(self, progress, submissions=None, dry_run=False):
+    def run(self, progress, submissions=None, dry_run=False, may_remove=True, now=None, completion=None):
         subs = submissions if submissions is not None else [entry(1)]
         stragglers.manage(
             self.cfg, CampaignSnapshot(self.cfg, subs, lambda e, j: progress[j]), dry_run=dry_run,
-            remove=lambda e, j: self.removed.append(j) or self.remove_result,
+            remove=lambda e, j: self.removed.append(j) or self.remove_result, may_remove=may_remove, now=now,
+            output_completion=completion or (lambda: 99.04),
         )
 
     def records(self):
@@ -80,7 +83,11 @@ def test_third_stalled_run_removes_once_with_job_id_and_drops_record(tmp_path, c
         env.run({"1@s": live(50)})
     assert env.removed == ["1@s"]
     assert env.records() == {}
-    assert any("removed stalled Straggler" in r.getMessage() and "unfinished=50" in r.getMessage() for r in caplog.records)
+    removal = [r.getMessage() for r in caplog.records if "removed for stalling" in r.getMessage()]
+    assert len(removal) == 1
+    assert removal[0].startswith("submission 1 has been removed for stalling")
+    assert "jobsub_job_id=1@s" in removal[0] and "unfinished=50" in removal[0]
+    assert not any(hasattr(r, "alert") for r in caplog.records)  # logged only, no mail
 
 
 def test_failed_removal_keeps_record_and_retries(tmp_path):
@@ -171,3 +178,146 @@ def test_removed_submission_no_longer_blocks_recovery_gate(tmp_path):
     env = Env(tmp_path)
     removed_dag = Progress("finished", 40.0, 30)  # JobStatus=3 after condor_rm
     assert CampaignSnapshot(env.cfg, [dict(entry(1), status="Located")], lambda e, j: removed_dag).any_still_running() is False
+
+
+def test_a_failed_removal_is_a_straggler_failure(tmp_path, caplog):
+    env = Env(tmp_path)
+    env.remove_result = False
+    env.run({"1@s": live(10)})
+    for _ in range(4):
+        env.run({"1@s": live(10)})
+
+    assert set(failure_modes(caplog)) == {"straggler_failed"}
+
+
+# When no recovery follows, a stalled Submission is never removed: its inputs
+# would be lost for good. The operator is told instead.
+
+from datetime import datetime, timedelta
+
+T0 = datetime(2026, 12, 7, 10, 0, 0)
+
+
+def hours(n):
+    return T0 + timedelta(hours=n)
+
+
+def test_without_a_recovery_to_follow_a_stalled_submission_is_never_removed(tmp_path):
+    env = Env(tmp_path)
+    for n in range(8):
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
+    assert env.removed == []
+    assert env.records()["1"]["stagger_count"] == 7
+
+
+def stalled_details(caplog):
+    return [r.detail for r in caplog.records if getattr(r, "failure", None) == "stalled_jobs"]
+
+
+def test_without_a_recovery_to_follow_the_sixth_stalled_run_is_one_stalled_jobs_failure(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        for n in range(6):
+            env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
+        assert failure_modes(caplog) == []
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(6))
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(7))
+    assert failure_modes(caplog) == ["stalled_jobs"]
+    noted = [r for r in caplog.records if getattr(r, "failure", None) == "stalled_jobs"]
+    assert noted[0].submission_id == 1
+
+
+def test_the_stalled_jobs_detail_names_the_hours_without_progress_and_asks_to_stop(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        env.run({"1@s": live(50)}, may_remove=False, now=hours(0))
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(1))  # progress
+        for n in range(2, 8):
+            env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
+    assert stalled_details(caplog) == [
+        "submission 1: 45 job(s) with no progress for the last 6 hour(s), outputs 99.0% complete. Stop the submission?"
+    ]
+    assert "straggler" not in stalled_details(caplog)[0].lower()
+
+
+def test_the_stalled_jobs_failure_is_noted_only_once_per_submission(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        for n in range(7):
+            env.run({"1@s": live(45)}, may_remove=False, now=hours(n))
+        env.run({"1@s": live(40)}, may_remove=False, now=hours(7))  # progress
+        for n in range(8, 16):
+            env.run({"1@s": live(40)}, may_remove=False, now=hours(n))
+    assert failure_modes(caplog) == ["stalled_jobs"]
+
+
+def test_a_record_from_before_last_progress_was_kept_counts_from_first_tracked(tmp_path, caplog):
+    (tmp_path / "state.json").write_text(json.dumps({"stragglers": {"1": {
+        "current_unfinished": 45, "expected_unfinished": 40, "stagger_count": 5,
+        "first_tracked": hours(0).isoformat(timespec="seconds"), "updated": hours(5).isoformat(timespec="seconds"),
+    }}}))
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(7))
+    assert "for the last 7 hour(s)" in stalled_details(caplog)[0]
+
+
+def test_with_a_recovery_to_follow_a_stall_is_not_a_stalled_jobs_failure(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        for n in range(3):
+            env.run({"1@s": live(45)}, now=hours(n))
+    assert failure_modes(caplog) == []
+
+
+def test_without_a_recovery_to_follow_one_finished_job_is_progress(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(0))
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(1))
+        env.run({"1@s": live(44)}, may_remove=False, now=hours(2))
+    assert env.records()["1"]["stagger_count"] == 0
+    assert failure_modes(caplog) == []
+
+
+def test_without_a_recovery_to_follow_a_slow_tail_of_a_few_jobs_is_never_reported(tmp_path, caplog):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        for n, unfinished in enumerate([4, 3, 2, 1]):
+            env.run({"1@s": live(unfinished)}, may_remove=False, now=hours(n))
+    assert failure_modes(caplog) == []
+
+
+def stall_six_runs(env, completion):
+    for n in range(7):
+        env.run({"1@s": live(45)}, may_remove=False, now=hours(n), completion=completion)
+
+
+def test_the_output_completion_is_read_only_for_the_mail(tmp_path, caplog):
+    env = Env(tmp_path)
+    reads = []
+    with caplog.at_level(logging.INFO):
+        stall_six_runs(env, lambda: reads.append(1) or 50.0)
+    assert reads == [1]
+    assert "outputs 50.0% complete" in stalled_details(caplog)[0]
+
+
+@pytest.mark.parametrize("completion", [lambda: None, lambda: (_ for _ in ()).throw(RuntimeError("SAM down"))])
+def test_the_mail_goes_out_without_a_completion_it_cannot_read(tmp_path, caplog, completion):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        stall_six_runs(env, completion)
+    assert stalled_details(caplog) == [
+        "submission 1: 45 job(s) with no progress for the last 6 hour(s). Stop the submission?"
+    ]
+
+
+@pytest.mark.parametrize("completion, question", [
+    (98.0, "Stop the submission?"), (99.4, "Stop the submission?"),
+    (97.9, "Resubmit with higher resources?"), (40.0, "Resubmit with higher resources?"),
+])
+def test_the_mail_asks_to_stop_at_or_above_the_recovery_threshold_else_to_resubmit(tmp_path, caplog, completion, question):
+    env = Env(tmp_path)
+    with caplog.at_level(logging.INFO):
+        stall_six_runs(env, lambda: completion)
+    assert stalled_details(caplog)[0].endswith(f"% complete. {question}")

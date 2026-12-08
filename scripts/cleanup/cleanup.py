@@ -1,0 +1,79 @@
+"""cleanup: retires a finished Campaign Stage's duplicate output files.
+run_cleanup() does it, is_finished() says whether it has been verified, and
+prefetch() keeps the metadata cache current. When it runs, and turning the
+stage off afterwards, belong to stage_wrap_up.py.
+"""
+
+import logging
+
+import duplicate_cleanup
+import output_definitions
+import sam_client
+import state
+
+RETRY_NOTE = "switch stays on, will retry next run"
+
+
+def is_finished(cfg):
+    """Whether a cleanup has been applied and verified (the State File's
+    `cleanup` section)."""
+    return bool((state.read(cfg, "cleanup", {}) or {}).get("finished"))
+
+
+def prefetch(cfg, sam=None, dry_run=False):
+    """Keeps the cleanup's metadata cache current: reads the metadata of the
+    files the recorded Output Definitions gained since the last run, so the
+    plan finds it filled. Does nothing without do_cleanup, recorded
+    definitions, or once a plan exists, and never on a dry run. Logs nothing
+    unless it fails, and then it mails (a SAM error) and the next run tries again."""
+    if dry_run or not cfg["do_cleanup"] or (state.read(cfg, "cleanup") or {}).get("plan_path"):
+        return
+    definitions = output_definitions.recorded_output_definitions(cfg)
+    if not definitions:
+        return
+    sam = sam_client.get_sam_client(cfg["experiment"], sam)
+    try:
+        duplicate_cleanup.prefetch_metadata(cfg, definitions, sam)
+    except Exception as e:
+        logging.error(
+            "cleanup: metadata prefetch failed (%s) -- will retry next run", e, exc_info=True,
+            extra={"failure": output_definitions.failure_mode(e), "detail": f"metadata prefetch: {e}"[:120]},
+        )
+
+
+def run_cleanup(cfg, session, sam=None, dry_run=False):
+    """Plans, retires and verifies the duplicates of the Output Definitions
+    recorded in the State File (never inferred here; it does nothing without
+    them). `sam` is the SAM client; the real one when None. A dry run writes the plan file and the lists of the full paths of the
+    files it would retire; it records nothing in the State File and changes
+    nothing in SAM. Returns True when the cleanup (or the dry run) went through."""
+    definitions = output_definitions.recorded_output_definitions(cfg)
+    if not definitions:
+        logging.info("cleanup: no output definitions recorded -- %s", RETRY_NOTE)
+        return False
+
+    sam = sam_client.get_sam_client(cfg["experiment"], sam)
+
+    result = duplicate_cleanup.clean_definitions(cfg, definitions, sam, dry_run=dry_run)
+
+    if result["skipped"]:
+        logging.info("cleanup: %d file(s) left in place, they have children outside the plan", len(result["skipped"]))
+    if result["bad_inputs"]:
+        logging.error(
+            "cleanup: verification failed for %d input(s): %s -- %s",
+            len(result["bad_inputs"]), ", ".join(sorted(result["bad_inputs"])), RETRY_NOTE,
+            extra={"failure": "cleanup_failed", "detail": f"verification failed for {len(result['bad_inputs'])} input(s)"},
+        )
+        return False
+    if result["failure"]:
+        logging.error(
+            "cleanup: failed (%s) -- %s", result["failure"]["error"], RETRY_NOTE,
+            extra={"failure": "cleanup_failed", "detail": str(result["failure"]["error"])[:120]},
+        )
+        return False
+    if dry_run:
+        logging.info("dry-run: plan written -- nothing retired, switch left on")
+        return True
+
+    logging.info("cleanup: done and verified")
+    return True

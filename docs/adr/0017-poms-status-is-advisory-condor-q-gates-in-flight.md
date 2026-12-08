@@ -136,3 +136,10 @@ in all three cases. Slices 4 to 7 were not pulled.
 The `recovery_handled=1` opt-out described above is replaced by a fixed `[decision] do_recovery`
 flag plus internal handled state in the per-ini state file (ADR-0020); see
 `docs/adr/0019-do-recovery-config-flag-and-internal-handled-marker.md`.
+
+## Update (2026-12-07): no data now means not running
+
+Superseded in part by ADR-0041. A Submission with a `jobsub_job_id` and no
+`condor_q` data no longer holds a slot, whatever its POMS Status; the
+tiebreak applies only to a Submission with no `jobsub_job_id` yet. "Stuck
+without data" (`record_stuck`, `stuck_no_data`) is removed.

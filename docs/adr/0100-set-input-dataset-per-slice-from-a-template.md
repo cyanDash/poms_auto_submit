@@ -44,3 +44,15 @@ Every ini needs the key, including those for stages that still split
 automatically. For those, set a template naming datasets that exist, or keep
 using a branch from before this change. Slice datasets must exist for all
 `last_split` values below `max_splits`.
+
+## Update (2026-12-07): merged with main up to ADR-0041
+
+Renumbered from 0022, which main uses for the Kept Worker; this branch's
+copy of "stop polling a failed launch" was dropped for main's ADR-0026.
+Main now reads the stage's dataset in two more places, and both take the
+full Input Dataset from the template instead (`output_definitions.
+full_input_dataset`; the stage's dataset when the template has no
+`_slice{n}`): Output Definition inference (ADR-0023) and the completion in
+the stalled-jobs mail (ADR-0039). Main's ADR-0042 to 0044 (the last split
+from POMS) are not merged: with the split types cleared, POMS's split count
+means nothing here.

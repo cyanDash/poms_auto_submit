@@ -34,11 +34,10 @@ def test_reads_poms_once_and_condor_once_per_submission_across_every_question(tm
     session = FakeSession([entry(1, "Completed"), entry(2, "Completed")])
     snapshot = CampaignSnapshot.take(cfg, session, lambda e, j: queried.append(j) or Progress("finished", 100.0))
 
-    snapshot.cleanup_ready()
+    snapshot.has_submissions()
     snapshot.any_still_running()
-    snapshot.recovery_ready()
+    snapshot.output_expected()
     snapshot.slices_to_plan()
-    snapshot.record_stuck()
 
     assert session.reads == 1
     assert queried == ["1@s", "2@s"]
@@ -73,10 +72,32 @@ def test_entries_pair_each_submission_with_its_progress():
     assert [(s["submission_id"], p) for s, p in snapshot.entries()] == [(1, LIVE), (2, LIVE)]
 
 
-def test_record_stuck_does_nothing_when_no_splits_are_left(tmp_path):
-    cfg = make_cfg(last_split=5, max_splits=5, cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"))
-    snapshot = CampaignSnapshot(cfg, [entry(1, "Held")], lambda e, j: Progress("no_data"))
+def expected(entries_and_progress, **cfg):
+    by_job = {e["jobsub_job_id"]: p for e, p in entries_and_progress}
+    snapshot = CampaignSnapshot(
+        make_cfg(**cfg), [e for e, _ in entries_and_progress], lambda experiment, job: by_job[job],
+    )
+    return snapshot.output_expected()
 
-    snapshot.record_stuck()
 
-    assert not list(tmp_path.glob("state*.json"))
+def real(submission_id, subgroup="pro"):
+    return {**entry(submission_id), "subgroup": subgroup}
+
+
+def test_a_submission_past_half_way_means_outputs_exist():
+    assert expected([(real(1), Progress("live", 50.0))]) is True
+    assert expected([(real(1), Progress("live", 49.9))]) is False
+
+
+def test_a_finished_submission_means_outputs_exist():
+    assert expected([(real(1), Progress("finished", 100.0))]) is True
+
+
+def test_a_test_submission_does_not_count():
+    assert expected([(real(1, subgroup="test"), Progress("live", 90.0))]) is False
+    assert expected([(real(1, subgroup="test"), Progress("finished", 100.0)), (real(2), Progress("live", 10.0))]) is False
+
+
+def test_no_data_or_a_condor_q_error_means_not_yet():
+    assert expected([(real(1), Progress("no_data"))]) is False
+    assert expected([(real(1), ERROR), (real(2), Progress("live", 90.0))]) is False

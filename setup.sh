@@ -6,7 +6,7 @@
 # Sets up UPS + poms_client (so POMS_CLIENT_DIR points at the CVMFS-installed
 # poms_client.py/client.cfg, and `requests` comes from poms_client's own
 # required UPS dependency, python_request) and sam_web_client (so `samweb` is
-# on $PATH for scripts/run_recovery.sh), then creates (first run only) and
+# on $PATH for scripts/recovery/run_recovery.sh), then creates (first run only) and
 # activates a local python venv, syncing it against requirements.txt on every
 # source (not just first creation).
 #

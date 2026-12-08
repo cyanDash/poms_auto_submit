@@ -10,7 +10,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import state
 from poms_raw_client import raw_poms_call
@@ -29,6 +29,10 @@ SUBGROUP_COMMAND_PATTERN = re.compile(r"--subgroup=(\S+)")
 
 # jobsub_job_id isn't assigned synchronously with launch_jobs; poll for it.
 JOBSUB_ID_POLL_SECONDS = 5
+# Give up waiting for it after this long. The Submission still counts as
+# launched, and the log record carries an alert event (alert.py), so the
+# operator is mailed.
+JOBSUB_ID_MAX_WAIT_SECONDS = 300
 
 # See CONTEXT.md's Status entry for why Held/New/Idle count as in-flight.
 ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
@@ -37,6 +41,15 @@ ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
 # its POMS Status, plus any POMS-active one of any age. A fixed constant, not
 # a config knob.
 SUBMISSION_WINDOW = timedelta(hours=72)
+
+# show_campaign_stages() lists only active Campaigns by default; with
+# update_view set, POMS takes the view_* flags as given instead (and saves
+# nothing). See docs/poms_client_gotchas.md.
+ALL_CAMPAIGNS_VIEW = {
+    "update_view": "1", "view_active": "view_active", "view_inactive": "view_inactive",
+    "view_mine": "1", "view_others": "1", "view_production": "view_production",
+}
+LAUNCH_SOURCE_MAX_WINDOWS = 12
 
 
 class LaunchFailed(RuntimeError):
@@ -59,6 +72,7 @@ class PomsSession:
             self._campaign_stage_id = self.pc.get_campaign_stage_id(
                 self.cfg["experiment"], self.cfg["campaign_name"], self.cfg["campaign_stage_name"]
             )
+            logging.info("campaign_stage_id=%s", self._campaign_stage_id, extra={"campaign_stage_id": self._campaign_stage_id})
         return self._campaign_stage_id
 
     @property
@@ -151,9 +165,77 @@ class PomsSession:
         match = SUBGROUP_COMMAND_PATTERN.search(command_executed or "")
         return match.group(1) if match else None
 
+    def get_launch_command(self):
+        """The jobsub command POMS ran for the newest Submission that is not
+        a Test Launch (else the newest of any kind), URL-unquoted. None when
+        no Submission has one."""
+        source = self.get_launch_source()
+        return source["command"] if source else None
+
+    def get_launch_source(self):
+        """{command, submission_id, is_test, windows} of the Submission
+        get_launch_command() reads, or None when no Submission has one.
+        `is_test` is True for the newest-of-any-kind fallback. POMS lists
+        one time window per call, so older windows are read, at most
+        LAUNCH_SOURCE_MAX_WINDOWS, until a non-test Submission with a command
+        is found; `windows` is how many were read."""
+        newest_of_any_kind = None
+        kwargs = {}
+        windows = 0
+        while windows < LAUNCH_SOURCE_MAX_WINDOWS:
+            ok, resp = self.pc.campaign_stage_submissions(
+                self.cfg["experiment"], self.cfg["role"], self.cfg["campaign_name"], self.cfg["campaign_stage_name"],
+                **kwargs,
+            )
+            windows += 1
+            data = resp.get("data", {}) if ok else {}
+            for s in sorted(data.get("submissions", []), key=lambda s: s.get("submission_id", 0), reverse=True):
+                ok, details = self._fetch_submission_details(s.get("submission_id"))
+                submission = details.get("submission", {}) if ok else {}
+                command = submission.get("command_executed")
+                if not command:
+                    continue
+                found = {"command": unquote(command), "submission_id": s.get("submission_id"), "windows": windows}
+                if not (submission.get("submission_params") or {}).get("test"):
+                    return {**found, "is_test": False}
+                newest_of_any_kind = newest_of_any_kind or {**found, "is_test": True}
+            older = self._older_window(data.get("prevlink"))
+            if not older or older == kwargs:
+                break
+            kwargs = older
+        if newest_of_any_kind:
+            newest_of_any_kind["windows"] = windows
+        return newest_of_any_kind
+
+    @staticmethod
+    def _older_window(prevlink):
+        """The tmax/tdays kwargs of the previous time window, from the
+        prevlink of a campaign_stage_submissions response; None without one."""
+        query = parse_qs(urlparse(prevlink or "").query)
+        if "tmax" not in query:
+            return None
+        return {key: query[key][0] for key in ("tmax", "tdays") if key in query}
+
+    def get_submission_source(self, submission_id):
+        """{command, submission_id, is_test, dataset} of one Submission,
+        looked up by id (no campaign or stage needed), or None when POMS has
+        no command for it. `dataset` is its stage snapshot's Input Dataset."""
+        ok, details = self._fetch_submission_details(submission_id)
+        submission = details.get("submission", {}) if ok else {}
+        command = submission.get("command_executed")
+        if not command:
+            return None
+        return {
+            "command": unquote(command),
+            "submission_id": submission_id,
+            "is_test": bool((submission.get("submission_params") or {}).get("test")),
+            "dataset": (submission.get("campaign_stage_snapshot_obj") or {}).get("dataset"),
+        }
+
     def get_stage_params(self):
-        """Read the current params for the target Campaign Stage."""
-        ok, resp = self.pc.show_campaign_stages(campaign_name=self.cfg["campaign_name"])
+        """Read the current params for the target Campaign Stage, whether its
+        Campaign is active or not."""
+        ok, resp = self.pc.show_campaign_stages(campaign_name=self.cfg["campaign_name"], **ALL_CAMPAIGNS_VIEW)
         if not ok:
             raise RuntimeError("show_campaign_stages failed")
         for stage in resp.get("campaign_stages", []):
@@ -203,7 +285,7 @@ class PomsSession:
     def set_input_dataset(self, dataset_name):
         """Point the Campaign Stage at a pre-built per-slice Input Dataset.
         Unlike set_recovery_input_dataset(), leaves cs_last_split alone.
-        See docs/adr/0022."""
+        See docs/adr/0100."""
         data, status = raw_poms_call(
             self.pc, "update_campaign_stage",
             pcl_call=1,
@@ -261,7 +343,18 @@ class PomsSession:
         logging.info("Getting job id...")
         jobsub_job_id = None
         printed = 0
+        deadline = time.monotonic() + JOBSUB_ID_MAX_WAIT_SECONDS
         while jobsub_job_id is None:
+            if time.monotonic() > deadline:
+                logging.warning(
+                    "submission %s has no jobsub_job_id after %ds -- counting it as launched",
+                    submission_id, JOBSUB_ID_MAX_WAIT_SECONDS,
+                    extra={
+                        "failure": "unconfirmed_launch", "submission_id": submission_id,
+                        "detail": f"no jobsub_job_id after {JOBSUB_ID_MAX_WAIT_SECONDS}s",
+                    },
+                )
+                return submission_id
             time.sleep(JOBSUB_ID_POLL_SECONDS)
             jobsub_job_id, status = self._poll_submission(submission_id)
             if self.cfg.get("follow_launch"):
