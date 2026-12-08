@@ -827,3 +827,30 @@ def test_get_stage_params_also_finds_the_stage_of_an_inactive_campaign():
     session = make_session(show_campaign_stages=show)
     assert session.get_stage_params()["dataset"] == "ds"
     assert seen[0]["update_view"] and seen[0]["view_active"] and seen[0]["view_inactive"]
+
+
+# --- last split ---
+
+def test_get_last_split_reads_cs_last_split_and_none_as_zero():
+    for value, expected in ((7, 7), (None, 0)):
+        stages = {"campaign_stages": [{"name": "test_stage", "cs_last_split": value}]}
+        session = make_session(show_campaign_stages=lambda campaign_name, **views: (True, stages))
+        assert session.get_last_split() == expected
+
+
+def test_set_last_split_sends_cs_last_split(monkeypatch):
+    calls = []
+    fake_raw_poms_call(monkeypatch, lambda pc, method, **kw: calls.append((method, kw)) or ("Success", 200))
+    session = make_session()
+
+    session.set_last_split(4)
+
+    assert calls[0][0] == "update_campaign_stage"
+    assert calls[0][1]["cs_last_split"] == 4
+
+
+def test_set_last_split_raises_on_failure(monkeypatch):
+    fake_raw_poms_call(monkeypatch, ("some real error text", 500))
+
+    with pytest.raises(RuntimeError):
+        make_session().set_last_split(4)

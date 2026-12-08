@@ -12,17 +12,22 @@ def cfg_at(tmp_path, **overrides):
 
 
 class Session:
-    """submit_next_slice() answers from `results`; an exception in it is raised."""
+    """Acts like POMS: every launch_jobs call raises cs_last_split by one, a
+    failed one too. submit_next_slice() answers from `results`; an exception
+    in it is raised. `stage` holds the stage params, cs_last_split included."""
 
-    def __init__(self, results=(), submissions=(), stage=None):
-        self.results, self.submissions, self.stage = iter(results), list(submissions), stage or {}
-        self.subgroups = []
+    def __init__(self, results=(), submissions=(), stage=None, set_fails=False):
+        self.results, self.submissions = iter(results), list(submissions)
+        self.stage = {"cs_last_split": None, **(stage or {})}
+        self.subgroups, self.set_calls, self.set_fails = [], [], set_fails
 
     def set_subgroup(self, use_pro):
         self.subgroups.append(use_pro)
 
     def submit_next_slice(self):
         result = next(self.results)
+        if result is not None:
+            self.stage["cs_last_split"] = (self.stage["cs_last_split"] or 0) + 1
         if isinstance(result, Exception):
             raise result
         return result
@@ -32,6 +37,15 @@ class Session:
 
     def get_stage_params(self):
         return self.stage
+
+    def get_last_split(self):
+        return self.stage["cs_last_split"] or 0
+
+    def set_last_split(self, value):
+        self.set_calls.append(value)
+        if self.set_fails:
+            raise RuntimeError("update_campaign_stage failed: HTTP status 500")
+        self.stage["cs_last_split"] = value
 
 
 class Sam:
@@ -54,8 +68,8 @@ def test_plan_is_the_snapshot_slice_plan():
 # --- submit ---
 
 def test_submit_counts_each_launched_slice_in_cfg_and_the_state_file(tmp_path):
-    cfg = cfg_at(tmp_path, last_split=1)
-    session = Session(["11", "12"])
+    cfg = cfg_at(tmp_path, last_split=0)
+    session = Session(["11", "12"], stage={"cs_last_split": 1})
 
     assert sa.submit(cfg, session, [True, False]) == sa.SUBMITTED
 
@@ -73,14 +87,58 @@ def test_submit_stops_on_exhausted_without_counting(tmp_path):
     assert state.read(cfg, "last_split") == 1
 
 
-def test_submit_stops_on_a_failed_launch_without_counting_it(tmp_path, caplog):
+def test_a_failed_launch_sets_the_poms_last_split_back_so_the_next_run_retries_the_batch(tmp_path, caplog):
     cfg = cfg_at(tmp_path)
+    session = Session(["11", LaunchFailed("submission 77 is LaunchFailed"), "13"], stage={"cs_last_split": 4})
 
-    assert sa.submit(cfg, Session([LaunchFailed("submission 77 is LaunchFailed")]), [True]) == sa.LAUNCH_FAILED
+    assert sa.submit(cfg, session, [True, False, False]) == sa.LAUNCH_FAILED
+
+    assert session.set_calls == [5]
+    assert session.stage["cs_last_split"] == 5
+    assert cfg["last_split"] == 5
+    assert state.read(cfg, "last_split") == 5
+    assert failure_modes(caplog) == ["launch_failed"]
+
+
+def test_a_failed_set_back_is_logged_and_the_count_follows_poms(tmp_path, caplog):
+    cfg = cfg_at(tmp_path)
+    session = Session([LaunchFailed("submission 77 is LaunchFailed")], stage={"cs_last_split": 4}, set_fails=True)
+
+    assert sa.submit(cfg, session, [True]) == sa.LAUNCH_FAILED
+
+    assert cfg["last_split"] == 5
+    assert state.read(cfg, "last_split") == 5
+    assert failure_modes(caplog) == ["launch_failed", "launch_failed"]
+    assert "could not set the last split back to 4" in caplog.text
+
+
+def test_submit_counts_from_the_poms_value_read_before_each_launch(tmp_path):
+    cfg = cfg_at(tmp_path, last_split=2)
+    session = Session(["11"], stage={"cs_last_split": 6})
+
+    sa.submit(cfg, session, [True])
+
+    assert cfg["last_split"] == 7
+
+
+# --- sync ---
+
+def test_sync_takes_the_last_split_from_poms(tmp_path):
+    cfg = cfg_at(tmp_path, last_split=2)
+
+    sa.sync(cfg, Session(stage={"cs_last_split": 6}))
+
+    assert cfg["last_split"] == 6
+    assert state.read(cfg, "last_split") == 6
+
+
+def test_sync_reads_a_last_split_of_none_as_zero(tmp_path):
+    cfg = cfg_at(tmp_path, last_split=2)
+
+    sa.sync(cfg, Session())
 
     assert cfg["last_split"] == 0
-    assert state.read(cfg, "last_split") is None
-    assert failure_modes(caplog) == ["launch_failed"]
+    assert state.read(cfg, "last_split") == 0
 
 
 # --- mark_exhausted ---

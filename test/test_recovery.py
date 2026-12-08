@@ -7,7 +7,7 @@ import condor_progress as recovery_condor_progress
 import state
 import recovery
 from campaign_snapshot import CampaignSnapshot
-from helpers import alert_events, failure_modes, make_cfg
+from helpers import poms_last_split_follows_cfg, alert_events, failure_modes, make_cfg
 from recovery import evaluate_and_run_recovery, run_recovery_script
 
 
@@ -60,6 +60,12 @@ def test_run_recovery_script_passes_output_names_as_arguments(monkeypatch):
     assert calls == [[recovery.RECOVERY_SCRIPT, "input_ds", "campaign", "/tmp/prestage.log", "out_a", "out_b"]]
 
 
+@pytest.fixture(autouse=True)
+def _poms_last_split(monkeypatch):
+    poms_last_split_follows_cfg(monkeypatch)
+
+
+
 class FakeSession:
     def __init__(self, progress=None, stage=None, submit_result="new-id"):
         self.campaign_stage_id = 42
@@ -82,6 +88,9 @@ class FakeSession:
 
     def set_subgroup(self, use_pro):
         self.calls.append(("set_subgroup", use_pro))
+
+    def set_last_split(self, value):
+        self.calls.append(("set_last_split", value))
 
     def submit_next_slice(self):
         self.calls.append(("submit_next_slice",))

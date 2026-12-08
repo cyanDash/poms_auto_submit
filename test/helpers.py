@@ -205,3 +205,11 @@ def alert_events(caplog):
 def failure_modes(caplog):
     """The failure modes (log records carrying `extra={"failure": ...}`) in `caplog`."""
     return [r.failure for r in caplog.records if hasattr(r, "failure")]
+
+
+def poms_last_split_follows_cfg(monkeypatch):
+    """For tests of run() or recovery, not of the counting: POMS's last split
+    is whatever cfg holds (test_splits_accounting.py tests the real reads)."""
+    import splits_accounting
+
+    monkeypatch.setattr(splits_accounting, "_poms_last_split", lambda cfg, session: cfg["last_split"])

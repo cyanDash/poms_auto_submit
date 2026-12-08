@@ -66,7 +66,8 @@ def load_config(path):
     # The ini values only seed an ini written before ADR-0020; once the state
     # file holds a value the ini's is ignored.
     cfg["switch"] = state.read(cfg, "switch", parser.getboolean("decision", "switch", fallback=True))
-    cfg["last_split"] = state.read(cfg, "last_split", parser.getint("decision", "last_split", fallback=0))
+    # POMS's cs_last_split is the count; each run takes it (docs/adr/0043).
+    cfg["last_split"] = state.read(cfg, "last_split", 0)
     # Recovery sets it from the Recovery Dataset's size; see splits_accounting.restart_for().
     cfg["max_splits"] = state.read(cfg, "max_splits", cfg["max_splits"])
     cfg["alert"] = alert.Alerter(parser, cfg)
@@ -168,6 +169,7 @@ def run(cfg, dry_run):
     session = PomsSession(pc, cfg)
 
     try:
+        splits_accounting.sync(cfg, session)
         snapshot = CampaignSnapshot.take(cfg, session)
     except RuntimeError:
         # Non-2xx HTTP (e.g. expired token); skip this cycle, retry next hour.

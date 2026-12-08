@@ -1,5 +1,4 @@
 import poms_auto_submit as psc
-import splits_accounting
 import state
 
 CONFIG_TEMPLATE = """[poms]
@@ -50,14 +49,8 @@ def test_persisted_last_split_is_loaded_on_the_next_run(tmp_path, monkeypatch):
     assert load(tmp_path, monkeypatch)["last_split"] == 3
 
 
-def test_old_ini_last_split_seeds_until_first_write(tmp_path, monkeypatch):
-    assert load(tmp_path, monkeypatch, extra="last_split = 7")["last_split"] == 7
-
-
-def test_state_file_value_wins_over_a_stale_ini_value(tmp_path, monkeypatch):
-    state.write(load(tmp_path, monkeypatch, extra="last_split = 7"), "last_split", 9)
-
-    assert load(tmp_path, monkeypatch, extra="last_split = 7")["last_split"] == 9
+def test_an_ini_last_split_is_ignored(tmp_path, monkeypatch):
+    assert load(tmp_path, monkeypatch, extra="last_split = 7")["last_split"] == 0
 
 
 def test_persist_last_split_leaves_other_state_untouched(tmp_path, monkeypatch):
@@ -67,26 +60,6 @@ def test_persist_last_split_leaves_other_state_untouched(tmp_path, monkeypatch):
     state.write(cfg, "last_split", 1)
 
     assert state.read(cfg, "recovery_handled") is True
-
-
-class FakeSession:
-    def __init__(self):
-        self.subgroups = []
-
-    def set_subgroup(self, use_pro):
-        self.subgroups.append(use_pro)
-
-    def submit_next_slice(self):
-        return "555"
-
-
-def test_real_submission_increments_and_persists_last_split(tmp_path, monkeypatch):
-    cfg = load(tmp_path, monkeypatch)
-
-    splits_accounting.submit(cfg, FakeSession(), [False, False])
-
-    assert cfg["last_split"] == 2
-    assert state.read(cfg, "last_split", None) == 2
 
 
 def test_max_splits_in_the_state_file_wins_over_the_ini(tmp_path, monkeypatch):

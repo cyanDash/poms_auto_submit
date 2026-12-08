@@ -1,7 +1,8 @@
 """The split counter (last_split, max_splits) and slice submission. The only
 code that writes the two counters, in cfg and the State File together; see
-docs/adr/0042-one-writer-for-the-split-counter.md. Recovery submits through
-the same path (docs/adr/0012)."""
+docs/adr/0042-one-writer-for-the-split-counter.md. last_split is POMS's
+cs_last_split, the State File keeps a copy (docs/adr/0043). Recovery submits
+through the same path (docs/adr/0012)."""
 
 import logging
 import re
@@ -21,6 +22,15 @@ def _set(cfg, key, value):
     state.write(cfg, key, value)
 
 
+def sync(cfg, session):
+    """Take last_split from POMS. Raises RuntimeError when POMS cannot be read."""
+    _set(cfg, "last_split", _poms_last_split(cfg, session))
+
+
+def _poms_last_split(cfg, session):
+    return session.get_last_split()
+
+
 def plan(cfg, session, get_condor_progress=None):
     """One entry per new slice to submit this run (True = pro, False =
     standard), possibly empty, from a fresh Campaign Snapshot."""
@@ -28,11 +38,14 @@ def plan(cfg, session, get_condor_progress=None):
 
 
 def submit(cfg, session, plan):
-    """Submit each planned slice in order, counting each one launched. Returns
-    SUBMITTED; EXHAUSTED if POMS has no more splits; or LAUNCH_FAILED (not
-    counted, so the next run retries it, and the rest of the plan is not
-    tried)."""
+    """Submit each planned slice in order. last_split follows POMS, read before
+    each launch. POMS counts a failed launch too, so its last split is set
+    back and the next run retries that batch (docs/adr/0043). Returns
+    SUBMITTED; EXHAUSTED if POMS has no more splits; or LAUNCH_FAILED (the
+    rest of the plan is not tried)."""
     for use_pro in plan:
+        before = _poms_last_split(cfg, session)
+        _set(cfg, "last_split", before)
         session.set_subgroup(use_pro)
         try:
             submission_id = session.submit_next_slice()
@@ -41,6 +54,7 @@ def submit(cfg, session, plan):
                 "%s -- not counted; stopping further slice submissions this run", e,
                 extra={"failure": "launch_failed"},
             )
+            _set_back(cfg, session, before)
             return LAUNCH_FAILED
         if submission_id is None:
             logging.info(
@@ -48,8 +62,21 @@ def submit(cfg, session, plan):
                 "-- stopping further slice submissions this run"
             )
             return EXHAUSTED
-        _set(cfg, "last_split", cfg["last_split"] + 1)
+        _set(cfg, "last_split", before + 1)
     return SUBMITTED
+
+
+def _set_back(cfg, session, before):
+    try:
+        session.set_last_split(before)
+    except RuntimeError as e:
+        logging.error(
+            "could not set the last split back to %d -- split %d will be skipped", before, before + 1,
+            extra={"failure": "launch_failed", "detail": f"cs_last_split stays {before + 1}: {e}"[:120]},
+        )
+        _set(cfg, "last_split", before + 1)
+        return
+    _set(cfg, "last_split", before)
 
 
 def mark_exhausted(cfg):

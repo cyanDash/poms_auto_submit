@@ -29,3 +29,9 @@ it is a plain `LaunchFailed`.
   mailed once per streak (ADR-0025) and blocks later slices until fixed.
 - The jobsub-id wait is also capped at 300 s (ADR-0025), so a Submission POMS
   leaves in `New` no longer holds the lock either.
+
+## Update (2026-12-07)
+
+POMS counts a failed launch in `cs_last_split`, so "not counted" now means
+the script sets `cs_last_split` back; see
+`docs/adr/0043-last-split-comes-from-poms.md`.

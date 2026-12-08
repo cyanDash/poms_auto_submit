@@ -243,6 +243,26 @@ class PomsSession:
                 return stage
         raise RuntimeError(f"stage {self.cfg['campaign_stage_name']!r} not found in campaign {self.cfg['campaign_name']!r}")
 
+    def get_last_split(self):
+        """POMS's count of the splits this stage has used (cs_last_split); None
+        before the first launch, read as 0. A failed launch counts too."""
+        return int(self.get_stage_params().get("cs_last_split") or 0)
+
+    def set_last_split(self, value):
+        """Set cs_last_split. It cannot be set back to None (see
+        docs/poms_client_gotchas.md); 0 means the same."""
+        data, status = raw_poms_call(
+            self.pc, "update_campaign_stage",
+            pcl_call=1,
+            campaign_stage=self.campaign_stage_id,
+            experiment=self.cfg["experiment"],
+            role=self.cfg["role"],
+            cs_last_split=value,
+        )
+        if status not in (200, 202):
+            raise RuntimeError(f"update_campaign_stage failed: HTTP status {status}\n{data}")
+        logging.info("set cs_last_split=%d for campaign_stage_id=%s", value, self.campaign_stage_id)
+
     def set_subgroup(self, use_pro):
         """Set or clear the pro subgroup override for the Campaign Stage's next submission."""
         updates = {SUBGROUP_OVERRIDE_KEY: PRO_SUBGROUP if use_pro else ""}

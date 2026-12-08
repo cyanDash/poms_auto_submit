@@ -14,9 +14,9 @@ logged. Assumes that you have a well-tested campaign ready to be launched.
    up to target (1, or 2 with `submit_two_slices`), capped by remaining
    `max_splits`. A submission that's crossed `pct_complete_threshold` no
    longer counts as in-flight, freeing its slot for a replacement even before
-   it finishes. `last_split` is a counter the script maintains itself in
-   its state file, `logs/<campaign_name>/state_<ini name>.json`;
-   edit it there to reset or correct the count.
+   it finishes. `last_split` is the Campaign Stage's own Last Split in
+   POMS (`cs_last_split`), read every run; the state file keeps a copy.
+   To reset or correct the count, change it in POMS, not in the state file.
 3. **Decide subgroup, submit** — only one submission may hold the
    higher-priority `pro` subgroup at a time. A new slice takes it if no
    in-flight submission already does; when 2 slices go out in the same run,
@@ -99,7 +99,7 @@ to = you@example.org
 
 Set `campaign_name`/`campaign_stage_name` to a campaign stage you own.
 
-The script never writes to the ini. Everything it tracks itself lives in one state file per ini, `logs/<campaign_name>/state_<ini name>.json`: the `last_split` counter, the `switch` that cleanup turns off when the campaign is done, the recovery flag, and its caches. To stop a campaign, stop its cron job. To re-run an ini that cleanup has switched off, set `"switch": true` in its state file.
+The script never writes to the ini. Everything it tracks itself lives in one state file per ini, `logs/<campaign_name>/state_<ini name>.json`: a copy of POMS's `last_split`, the `switch` that cleanup turns off when the campaign is done, the recovery flag, and its caches. To stop a campaign, stop its cron job. To re-run an ini that cleanup has switched off, set `"switch": true` in its state file.
 
 `submit_two_slices = 1` implies a pro and a non-pro submission can be 
 simultaneously run.

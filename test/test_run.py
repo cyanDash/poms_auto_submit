@@ -6,7 +6,13 @@ import types
 import poms_auto_submit as psc
 import splits_accounting
 import state
-from helpers import alert_events, failure_modes, make_cfg
+from helpers import poms_last_split_follows_cfg, alert_events, failure_modes, make_cfg
+
+
+@pytest.fixture(autouse=True)
+def _poms_last_split(monkeypatch):
+    poms_last_split_follows_cfg(monkeypatch)
+
 
 
 class RecordingSession:
@@ -21,6 +27,9 @@ class RecordingSession:
     def submit_next_slice(self):
         self.calls.append(("submit_next_slice",))
         return "123"
+
+    def set_last_split(self, value):
+        self.calls.append(("set_last_split", value))
 
 
 class RecordingSessionNoMoreSplits(RecordingSession):
@@ -95,7 +104,7 @@ def test_run_dry_run_does_not_submit_or_persist(monkeypatch, tmp_path):
 
     assert recording.calls == []
     assert cfg["last_split"] == 0
-    assert state.read(cfg, "last_split") is None
+    assert state.read(cfg, "last_split") == 0
 
 
 def test_run_stops_submitting_when_submit_next_slice_returns_none(monkeypatch, tmp_path):
@@ -113,7 +122,7 @@ def test_run_stops_submitting_when_submit_next_slice_returns_none(monkeypatch, t
 
     assert recording.calls == [("set_subgroup", True), ("submit_next_slice",)]
     assert cfg["last_split"] == 0
-    assert state.read(cfg, "last_split") is None
+    assert state.read(cfg, "last_split") == 0
 
 
 def test_run_calls_recovery_when_submit_next_slice_returns_none(monkeypatch, tmp_path):
