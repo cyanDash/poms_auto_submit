@@ -244,6 +244,24 @@ def _milestone_seen(cfg, key):
     return False
 
 
+def _stage_has_no_split_type(session):
+    """A per-slice stage must have no split type: POMS would split each slice
+    dataset again (docs/adr/0100). Logs the failure and returns False when it
+    has one or the stage cannot be read."""
+    try:
+        split_type = (session.get_stage_params().get("cs_split_type") or "").strip()
+    except RuntimeError:
+        logging.exception("could not read the stage -- skipping this run", extra={"failure": "poms_unavailable"})
+        return False
+    if split_type:
+        logging.error(
+            "the stage has split type %r -- clear it in POMS; nothing submitted", split_type,
+            extra={"failure": "split_type_set", "detail": f"split type {split_type!r} set; clear it in POMS"},
+        )
+        return False
+    return True
+
+
 def run(cfg, dry_run):
     import poms_client as pc
 
@@ -264,6 +282,8 @@ def run(cfg, dry_run):
     cleanup.prefetch(cfg, dry_run=dry_run)
     if not plan:
         stage_wrap_up.advance(cfg, session, snapshot, dry_run=dry_run)
+        return
+    if not _stage_has_no_split_type(session):
         return
 
     if dry_run:

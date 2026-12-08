@@ -24,6 +24,9 @@ class RecordingSession:
         self.calls.append(("submit_next_slice",))
         return "123"
 
+    def get_stage_params(self):
+        return {"dataset": "test_dataset_slice0", "cs_split_type": None}
+
 
 class RecordingSessionNoMoreSplits(RecordingSession):
     def submit_next_slice(self):
@@ -902,3 +905,49 @@ def test_a_dry_run_after_recovery_names_the_recovery_dataset_not_a_slice(monkeyp
 
     assert "Recovery Dataset" in caplog.text
     assert "mc_x_slice0" not in caplog.text
+
+
+# --- a per-slice stage must have no split type (docs/adr/0100) ---
+
+class StageSession(RecordingSession):
+    def __init__(self, split_type):
+        super().__init__()
+        self.split_type = split_type
+
+    def get_stage_params(self):
+        if isinstance(self.split_type, Exception):
+            raise self.split_type
+        return {"dataset": "mc_x_slice0_files10000", "cs_split_type": self.split_type}
+
+
+def run_with_split_type(monkeypatch, tmp_path, split_type, dry_run=False):
+    session = StageSession(split_type)
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: session)
+    patch_snapshot(monkeypatch, plan=[True])
+    cfg = make_cfg(cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=0, max_splits=5)
+    psc.run(cfg, dry_run=dry_run)
+    return session.calls
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_stage_with_a_split_type_gets_nothing_submitted_and_a_failure_logged(monkeypatch, tmp_path, caplog, dry_run):
+    calls = run_with_split_type(monkeypatch, tmp_path, "nfiles(1)", dry_run=dry_run)
+
+    assert calls == []
+    assert failure_modes(caplog) == ["split_type_set"]
+    assert "nfiles(1)" in caplog.text
+
+
+def test_a_stage_without_a_split_type_is_submitted(monkeypatch, tmp_path, caplog):
+    calls = run_with_split_type(monkeypatch, tmp_path, None)
+
+    assert ("submit_next_slice",) in calls
+    assert failure_modes(caplog) == []
+
+
+def test_a_failed_stage_read_skips_the_run(monkeypatch, tmp_path, caplog):
+    calls = run_with_split_type(monkeypatch, tmp_path, RuntimeError("HTTP status: 502"))
+
+    assert calls == []
+    assert failure_modes(caplog) == ["poms_unavailable"]

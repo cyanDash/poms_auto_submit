@@ -10,7 +10,6 @@ import re
 import subprocess
 
 import output_definitions
-import sam_client
 import state
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -67,41 +66,13 @@ def run_recovery_script(input_dataset, campaign_name, prestage_log, output_names
     dataset_name = None if outcome_line == NO_RECOVERY_NEEDED_MARKER else outcome_line
     return ratio, threshold, dataset_name
 
-NFILES_SPLIT = re.compile(r"nfiles\(\s*(\d+)")
-
-
-def _set_max_splits(cfg, session, dataset):
-    """Once the stage reads the Recovery Dataset, max_splits is the number of
-    slices that dataset needs: ceil(its files / N) for the stage's nfiles(N)
-    split. Kept in the State File, where it wins over the ini. Left alone when
-    the split type is not nfiles(N) or the files cannot be counted."""
-    split_type = session.get_stage_params().get("cs_split_type") or ""
-    if not split_type.strip():
-        # A per-slice stage has no split type, so POMS launches the whole
-        # Recovery Dataset in one Submission (docs/adr/0100).
-        cfg["max_splits"] = 1
-        state.write(cfg, "max_splits", 1)
-        logging.info("recovery: no split type -- the recovery dataset is one slice, max_splits is now 1")
-        return
-    match = NFILES_SPLIT.search(split_type)
-    if not match or int(match.group(1)) <= 0:
-        logging.info("recovery: split type %r is not nfiles(N) -- max_splits stays %d", split_type, cfg["max_splits"])
-        return
-    try:
-        files = sam_client.get_sam_client(cfg["experiment"]).countFiles(defname=dataset)
-    except Exception as e:
-        logging.exception(
-            "recovery: could not count the files of %s -- max_splits stays %d", dataset, cfg["max_splits"],
-            extra={"failure": "sam_error", "detail": f"counting {dataset}: {type(e).__name__}: {e}"[:120]},
-        )
-        return
-    if files <= 0:
-        return
-    cfg["max_splits"] = -(-files // int(match.group(1)))
-    state.write(cfg, "max_splits", cfg["max_splits"])
-    logging.info(
-        "recovery: %s has %d file(s), split %s -- max_splits is now %d", dataset, files, split_type, cfg["max_splits"],
-    )
+def _set_max_splits(cfg):
+    """A per-slice stage has no split type, so POMS launches the whole
+    Recovery Dataset in one Submission: max_splits is 1 (docs/adr/0100). Kept
+    in the State File, where it wins over the ini."""
+    cfg["max_splits"] = 1
+    state.write(cfg, "max_splits", 1)
+    logging.info("recovery: the recovery dataset is one slice -- max_splits is now 1")
 
 
 MEMORY_KEY = "-Osubmit.memory="
@@ -203,7 +174,7 @@ def evaluate_and_run_recovery(cfg, session):
     _mark_handled(cfg)
     persist_last_split(cfg, 0)
     cfg["last_split"] = 0
-    _set_max_splits(cfg, session, recovery_dataset)
+    _set_max_splits(cfg)
 
     try:
         plan = plan_next_slices(cfg, session)

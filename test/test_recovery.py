@@ -433,45 +433,21 @@ def _recover_with(tmp_path, monkeypatch, split_type, sam):
     )
     record_outputs(tmp_path)
     monkeypatch.setattr(recovery, "run_recovery_script", lambda *a, **kw: (0.5, 0.98, "recovery_dataset_name"))
-    monkeypatch.setattr(recovery.sam_client, "get_sam_client", lambda experiment, sam_=None: sam)
     cfg = _recovery_cfg(tmp_path)
     assert evaluate_and_run_recovery(cfg, session) == "recovery_submitted"
     return cfg
 
 
-@pytest.mark.parametrize("files, split, expected", [
-    (6500, "nfiles(10000)", 1),
-    (10000, "nfiles(10000)", 1),
-    (10001, "nfiles(10000)", 2),
-    (25000, "nfiles(10000)", 3),
-    (5, "nfiles(10)", 1),
-])
-def test_max_splits_becomes_the_number_of_slices_the_recovery_dataset_needs(tmp_path, monkeypatch, files, split, expected):
-    sam = CountingSam(files=files)
+@pytest.mark.parametrize("split", ["", "nfiles(10000)", "new(window=3h)"])
+def test_the_recovery_dataset_is_always_one_slice_whatever_the_split_type(tmp_path, monkeypatch, split):
+    # A per-slice stage launches the whole Recovery Dataset at once (docs/adr/0100).
+    sam = CountingSam(files=25000)
 
     cfg = _recover_with(tmp_path, monkeypatch, split, sam)
 
-    assert sam.asked == ["recovery_dataset_name"]
-    assert cfg["max_splits"] == expected
-    assert state.read(cfg, "max_splits") == expected
-
-
-def test_max_splits_is_left_alone_for_a_split_type_that_is_not_nfiles(tmp_path, monkeypatch):
-    sam = CountingSam(files=100)
-
-    cfg = _recover_with(tmp_path, monkeypatch, "new(window=3h)", sam)
-
-    assert cfg["max_splits"] == 5
-    assert state.read(cfg, "max_splits") is None
+    assert cfg["max_splits"] == 1
+    assert state.read(cfg, "max_splits") == 1
     assert sam.asked == []
-
-
-def test_max_splits_is_left_alone_and_a_sam_failure_logged_when_the_files_cannot_be_counted(tmp_path, monkeypatch, caplog):
-    cfg = _recover_with(tmp_path, monkeypatch, "nfiles(10000)", CountingSam(error=OSError("SAM down")))
-
-    assert cfg["max_splits"] == 5
-    assert state.read(cfg, "max_splits") is None
-    assert failure_modes(caplog) == ["sam_error"]
 
 
 # --- recovery asks for more memory ---
@@ -584,15 +560,3 @@ def test_run_recovery_script_gets_the_threshold_from_python(monkeypatch):
     monkeypatch.setattr(recovery.subprocess, "run", run)
     run_recovery_script("input_ds", "campaign", "/tmp/prestage.log", ["out_a"])
     assert envs == [str(recovery.RATIO_THRESHOLD)]
-
-
-# --- per-slice stages have no split type (docs/adr/0100) ---
-
-def test_with_no_split_type_the_recovery_dataset_is_one_slice(tmp_path, monkeypatch):
-    sam = CountingSam(files=12345)
-
-    cfg = _recover_with(tmp_path, monkeypatch, "", sam)
-
-    assert cfg["max_splits"] == 1
-    assert state.read(cfg, "max_splits") == 1
-    assert sam.asked == []

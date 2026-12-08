@@ -70,3 +70,16 @@ the original count. Now:
 - with no split type, recovery sets `max_splits` to 1, since POMS launches
   the whole Recovery Dataset in one Submission. A failed recovery launch is
   retried by the next run against the same dataset.
+
+## Update (2026-12-07): no split type, enforced
+
+Campaigns on this branch never run with a split type. So:
+
+- recovery sets `max_splits` to 1 whatever the split type; main's
+  `nfiles(N)` sizing (ADR-0028) and its SAM count are gone here;
+- before submitting, each run reads the stage and, if `cs_split_type` is
+  set, submits nothing and fails with `split_type_set` (exit 16, mailed at
+  once), naming the split type to clear. A failed read skips the run as
+  `poms_unavailable`. A dry run checks too; a Test Launch does not (it uses
+  `test_split_type`, set by hand). The read is one `show_campaign_stages`
+  call, only in runs that would submit.

@@ -50,6 +50,8 @@ MODES = {
     "unconfirmed_launch": Mode(13, None, "launch not confirmed"),
     "launch_failed": Mode(14, 1, "POMS launch failed"),
     "migration_failed": Mode(15, 1, "SBN migration failed"),
+    # input-dataset-per-slice: the stage must have no split type (ADR-0100).
+    "split_type_set": Mode(16, 1, "stage has a split type"),
     "poms_unavailable": Mode(20, 3, "POMS unavailable"),
     "sam_error": Mode(21, 1, "SAM error"),
     "straggler_failed": Mode(22, 3, "trailing job removal failed"),
