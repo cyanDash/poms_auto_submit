@@ -73,10 +73,6 @@ def load_config(path):
     return cfg
 
 
-def persist_switch(cfg, value):
-    state.write(cfg, "switch", bool(value))
-
-
 def acquire_lock(lock_path):
     lock_fh = open(lock_path, "w")
     try:

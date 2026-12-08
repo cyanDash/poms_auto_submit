@@ -46,5 +46,5 @@ import each other. It only reads the counter, so the one-writer rule holds.
   gone.
 - Slice submission is tested without the cron script
   (`test/test_splits_accounting.py`).
-- `persist_switch` is still in the cron script, used only by tests; the
-  switch is written by Stage Wrap-up (ADR-0040).
+- `persist_switch` is removed: only tests used it, and the switch is written
+  by Stage Wrap-up alone (ADR-0040).

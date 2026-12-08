@@ -1,6 +1,7 @@
 import sys
 
 import poms_auto_submit as psc
+import state
 
 CONFIG_TEMPLATE = """[poms]
 experiment = sbnd
@@ -49,7 +50,7 @@ def test_main_calls_run_when_switch_on(tmp_path, monkeypatch):
 
 def test_main_skips_run_once_switch_is_persisted_off(tmp_path, monkeypatch, caplog):
     config_path = make_config_file(tmp_path, monkeypatch)
-    psc.persist_switch(psc.load_config(str(config_path)), False)
+    state.write(psc.load_config(str(config_path)), "switch", False)
 
     with caplog.at_level("INFO"):
         result, calls = run_main(config_path, monkeypatch)
@@ -57,15 +58,6 @@ def test_main_skips_run_once_switch_is_persisted_off(tmp_path, monkeypatch, capl
     assert result == 0
     assert calls == []
     assert "switch is off" in caplog.text
-
-
-def test_persist_switch_never_touches_the_ini(tmp_path, monkeypatch):
-    config_path = make_config_file(tmp_path, monkeypatch)
-    before = config_path.read_text()
-
-    psc.persist_switch(psc.load_config(str(config_path)), False)
-
-    assert config_path.read_text() == before
 
 
 def test_old_ini_switch_off_is_honoured_until_state_has_a_value(tmp_path, monkeypatch):
@@ -79,7 +71,7 @@ def test_old_ini_switch_off_is_honoured_until_state_has_a_value(tmp_path, monkey
 
 def test_state_file_switch_wins_over_a_stale_ini_value(tmp_path, monkeypatch):
     config_path = make_config_file(tmp_path, monkeypatch, extra="switch = 0")
-    psc.persist_switch(psc.load_config(str(config_path)), True)
+    state.write(psc.load_config(str(config_path)), "switch", True)
 
     _, calls = run_main(config_path, monkeypatch)
 
@@ -89,7 +81,7 @@ def test_state_file_switch_wins_over_a_stale_ini_value(tmp_path, monkeypatch):
 def test_main_test_launch_bypasses_switch_and_run(tmp_path, monkeypatch):
     config_path = make_config_file(tmp_path, monkeypatch, extra="test_launch = 1")
     cfg = psc.load_config(str(config_path))
-    psc.persist_switch(cfg, False)
+    state.write(cfg, "switch", False)
     test_launches = []
     monkeypatch.setattr(psc, "run_test_launch", lambda cfg, dry_run: test_launches.append(dry_run))
 
