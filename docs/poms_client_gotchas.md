@@ -431,6 +431,18 @@ next `launch_jobs` starts allocating splits from batch 0 again. Fine for
 `recovery.py`'s use (a genuinely new Input Dataset), not something to run
 against a stage with real in-progress work you want preserved.
 
+## update_campaign_stage sets last_split_test too -- confirmed live
+
+Confirmed 2026-12-07 on `campaign_stage_id=27002`: `raw_poms_call(pc,
+"update_campaign_stage", ..., last_split_test=37)` answers `200`/`Success`,
+reads back `37` and changes no other stage field. The value can't be put back
+to `None`, which is what POMS shows before a stage's first Test Launch:
+`last_split_test=""` is refused with `400 Bad Parameters`, and
+`raw_poms_call` drops a `None` argument. 27002 now reads `0` instead of
+`None`. Full before/after stage dicts:
+`docs/raw/update_campaign_stage_27002_last_split_test.json`. The same is
+presumably true of `cs_last_split` (`None` before the first Submission).
+
 ## Launch stdout: `list_launch_file` (no `poms_client` wrapper)
 
 POMS saves each launch's stdout on its own host and serves it at
