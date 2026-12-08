@@ -1,0 +1,102 @@
+2026-12-07 20:54:31,218 INFO ===== poms_auto_submit run start =====
+2026-12-07 20:54:31,383 INFO Starting new HTTPS connection (1): pomsgpvm02.fnal.gov
+2026-12-07 20:54:31,688 INFO campaign_stage_id=27304
+2026-12-07 20:59:31,787 WARNING launch_jobs: HTTP 502 from the POMS proxy -- POMS may still be launching; waiting up to 300s for the new submission
+2026-12-07 21:01:10,037 INFO submitted new slice: submission_id=3190972
+2026-12-07 21:01:10,037 INFO Getting job id...
+++ sed -e 's/.* //'
+++ tail -1
+++ klist -kt /home/poms/private/keytabs/poms.keytab
++ kinit -kt /home/poms/private/keytabs/poms.keytab poms/cd/pomsgpvm01.fnal.gov@FNAL.GOV
++ ssh -tx sbndpro@sbndgpvm04.fnal.gov '
+echo == process_id: $$ ==;
+export UPLOADS=/home/poms;
+source /cvmfs/fermilab.opensciencegrid.org/packages/common/setup-env.sh;
+spack load fife-utils@3.7.8 os=default_os;
+SSR1=$SPACK_ROOT;
+PYTHONPATH1=$PYTHONPATH;
+PYTHONHOME1=$PYTHONHOME;
+PYTHON_INCLUDE1=$PYTHON_INCLUDE;
+export HTGETTOKENOPTS="-a htvaultprod.fnal.gov -i sbnd --credkey sbndpro/managedtokens/fifeutilgpvm01.fnal.gov -r production"
+export _condor_SEC_CREDENTIAL_STORER=/bin/true;
+
+
+export BEARER_TOKEN_FILE=/tmp/token8c9095e3-5cf8-43e7-8952-bb36b10e7abc; 
+
+export HTGETTOKENOPTS="${HTGETTOKENOPTS:- -a htvaultprod.fnal.gov -i sbnd -r production }"; 
+htgettoken -a htvaultprod.fnal.gov -i sbnd -r production ;
+export POMS4_HOST=pomsgpvm02.fnal.gov;
+export POMS4_CAMPAIGN_STAGE_ID=27304;
+export POMS4_CAMPAIGN_STAGE_NAME="reco2_caf";
+export POMS4_CAMPAIGN_STAGE_TYPE=regular;
+export POMS4_CAMPAIGN_ID=11743;
+export POMS4_CAMPAIGN_NAME="triton_scalability_test_EAF_NERSC";
+export POMS4_SUBMISSION_ID=3190972;
+export POMS4_CAMPAIGN_ID=11743;
+export POMS4_TEST_LAUNCH=1;
+export POMS_ENV=pomsgpvm02.fnal.gov;
+export POMS_INST=prod
+export POMS_CAMPAIGN_ID=27304;
+export POMS_CAMPAIGN_NAME="triton_scalability_test_EAF_NERSC__reco2_caf";
+export POMS_PARENT_TASK_ID=;
+export POMS_TASK_ID=3190972;
+export POMS_LAUNCHER=sbndpro;
+export POMS_TEST=;
+export POMS_TASK_DEFINITION_ID=23315;
+export JOBSUB_GROUP=sbnd;
+SSR2=$SPACK_ROOT;
+PYTHONPATH2=$PYTHONPATH;
+PYTHONHOME2=$PYTHONHOME;
+PYTHON_INCLUDE2=$PYTHON_INCLUDE;
+SPACK_ROOT=$SSR1;
+PYTHONPATH=$PYTHONPATH1;
+PYTHONHOME=$PYTHONHOME1;
+PYTHON_INCLUDE=$PYTHON_INCLUDE1;
+setuptxt="$($SPACK_ROOT/bin/spack load --sh poms-jobsub-wrapper@4.5.1 os=default_os | sed -e ' \' ' s/\([A-Z_]*PATH\)=\([^:]*:[^:]*:\).*/\1=\2$\1/ ' \' ' )";
+SPACK_ROOT=$SSR2;
+PYTHONPATH=$PYTHONPATH2;
+PYTHONHOME=$PYTHONHOME2;
+PYTHON_INCLUDE=$PYTHON_INCLUDE2;
+echo  "$setuptxt"
+eval "$setuptxt"
+
+
+
+
+
+export GROUP=sbnd;
+export EXPERIMENT=sbnd;
+echo #!bin/sh > /tmp/poms_record.sh;
+echo '\''reporturl="https://$POMS_ENV:9443/poms/update_submission"'\'' >> /tmp/poms_record.sh;
+echo '\''curl -o - -H "Authorization: Bearer $(cat ${BEARER_TOKEN_FILE})" "$reporturl?submission_id=$POMS_TASK_ID&jobsub_job_id=$1&status=New"'\''  >> /tmp/poms_record.sh; 
+fife_launch -c /exp/sbnd/app/users/sdas1/production_helper_scripts/triton_sbnd/triton_scalability_test_EAF/triton_scalability_test_reco2_caf.cfg --stage=reco2_caf -Oglobal.version=v10_14_02_10 -Oglobal.quals=e26:prof -Oglobal.hnl_mass=280 -Oglobal.n_files_per_job=1 -Osubmit.N=1 -Oglobal.base=/pnfs/sbnd/scratch/users/sdas1 -Oglobal.sam_dataset= -Osubmit.memory=4GB -Osubmit.expected-lifetime=8h -Osubmit.disk=10GB -Osubmit.subgroup=test -Oglobal.productiontype=test_sdas1
+date +%H:%M:%S.%N;
+echo == completed: $$ ==;
+exit
+'
+Pseudo-terminal will not be allocated because stdin is not a terminal.
+Warning: Permanently added 'sbndgpvm04.fnal.gov' (ED25519) to the list of known hosts.
+== process_id: 1627473 ==
+Attempting to get token from https://htvaultprod.fnal.gov:8200 ... succeeded
+Storing bearer token in /tmp/token8c9095e3-5cf8-43e7-8952-bb36b10e7abc
+export ACLOCAL_PATH=/usr/share/aclocal:/usr/share/aclocal:$ACLOCAL_PATH
+export CMAKE_PREFIX_PATH=/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-jobsub-wrapper/4.5.1/linux-almalinux9-x86_64_v2-gcc-11.3.1-eieh2pqzdtgit2bbfy7qkyvzq2tgugip:/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-client/4.5.2/linux-almalinux9-x86_64_v2-gcc-11.3.1-hplsffixuxrbnnmlp5izlj4jxvqleapu:$CMAKE_PREFIX_PATH
+export CURL_CA_PATH=/etc/grid-security/certificates;
+export JOBSUB_EXTRA_ENVIRONMENT=POMS_TASK_ID,POMS_CAMPAIGN_ID;
+export JOBSUB_EXTRA_JOB_INFO=/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-jobsub-wrapper/4.5.1/linux-almalinux9-x86_64_v2-gcc-11.3.1-eieh2pqzdtgit2bbfy7qkyvzq2tgugip/bin/poms_job_info;
+export JOBSUB_EXTRA_LINES='+POMS4_TEST_LAUNCH=1,+POMS4_CAMPAIGN_TYPE='"'"''"'"',+POMS4_SUBMISSION_ID=3190972,+POMS4_CAMPAIGN_NAME='"'"'triton_scalability_test_EAF_NERSC'"'"',+POMS4_CAMPAIGN_ID=11743,+POMS4_CAMPAIGN_STAGE_NAME='"'"'reco2_caf'"'"',+POMS4_CAMPAIGN_STAGE_ID=27304,+POMS_CAMPAIGN_NAME='"'"'triton_scalability_test_EAF_NERSC__reco2_caf'"'"',+POMS_LAUNCHER=sbndpro,+POMS_CAMPAIGN_ID=27304,+POMS_TASK_ID=3190972,+FIFE_CATEGORIES='"'"'POMS_TASK_ID_3190972;POMS_CAMPAIGN_ID_27304;'"'"'';
+export MANPATH=/usr/share/man:/cvmfs/fermilab.opensciencegrid.org/packages/common/fife-utils/3.7.8/linux-almalinux9-x86_64_v2-gcc-11.4.1-74cylyrrnko6x7qnaqg5bcr4t7hwusdl/man:$MANPATH
+export PATH=/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-jobsub-wrapper/4.5.1/linux-almalinux9-x86_64_v2-gcc-11.3.1-eieh2pqzdtgit2bbfy7qkyvzq2tgugip/bin:/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-client/4.5.2/linux-almalinux9-x86_64_v2-gcc-11.3.1-hplsffixuxrbnnmlp5izlj4jxvqleapu/bin:$PATH
+export PKG_CONFIG_PATH=/usr/share/pkgconfig:/usr/lib64/pkgconfig:$PKG_CONFIG_PATH
+export POMS_CLIENT_DIR=/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-client/4.5.2/linux-almalinux9-x86_64_v2-gcc-11.3.1-hplsffixuxrbnnmlp5izlj4jxvqleapu;
+export PYTHONPATH=/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-client/4.5.2/linux-almalinux9-x86_64_v2-gcc-11.3.1-hplsffixuxrbnnmlp5izlj4jxvqleapu/python:/cvmfs/fermilab.opensciencegrid.org/packages/common/py-requests/2.31.0/linux-almalinux9-x86_64_v2-gcc-11.3.1-fij4hplu2e3zwhficmx5rfzkisug4naf/lib64/python3.9/site-packages:$PYTHONPATH
+export SPACK_LOADED_HASHES=eieh2pqzdtgit2bbfy7qkyvzq2tgugip:74cylyrrnko6x7qnaqg5bcr4t7hwusdl;
+export WEB_CONFIG=/cvmfs/fermilab.opensciencegrid.org/packages/common/poms-client/4.5.2/linux-almalinux9-x86_64_v2-gcc-11.3.1-hplsffixuxrbnnmlp5izlj4jxvqleapu/bin/client.cfg;
+
+Error in config [submit]: n_files_per_job requires dataset
+Doing Prelaunch
+Using SAM Consumer
+21:01:07.156637326
+== completed: 1627473 ==
+2026-12-07 21:01:20,661 ERROR test launch: submission 3190972 is LaunchFailed in POMS (see its launch log)
+2026-12-07 21:01:20,661 INFO ===== poms_auto_submit run end =====
