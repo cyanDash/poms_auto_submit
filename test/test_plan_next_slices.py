@@ -1,4 +1,4 @@
-import poms_auto_submit as psc
+import splits_accounting
 from helpers import make_cfg, make_submissions, sub
 
 
@@ -13,7 +13,7 @@ class FakeSession:
 def test_plan_next_slices_returns_empty_when_nothing_to_submit():
     session = FakeSession(submissions=make_submissions(sub(1)))
 
-    plan = psc.plan_next_slices(make_cfg(), session)
+    plan = splits_accounting.plan(make_cfg(), session)
 
     assert plan == []
 
@@ -21,7 +21,7 @@ def test_plan_next_slices_returns_empty_when_nothing_to_submit():
 def test_plan_next_slices_bootstraps_with_subgroup_plan():
     session = FakeSession()
 
-    plan = psc.plan_next_slices(make_cfg(role="production"), session)
+    plan = splits_accounting.plan(make_cfg(role="production"), session)
 
     assert plan == [True]
 
@@ -29,7 +29,7 @@ def test_plan_next_slices_bootstraps_with_subgroup_plan():
 def test_plan_next_slices_respects_max_splits_cap():
     session = FakeSession()
 
-    plan = psc.plan_next_slices(make_cfg(submit_two_slices=True, last_split=4, max_splits=5), session)
+    plan = splits_accounting.plan(make_cfg(submit_two_slices=True, last_split=4, max_splits=5), session)
 
     assert plan == [True]
 
@@ -40,7 +40,7 @@ def test_plan_next_slices_submits_final_split_even_with_one_in_flight():
     # because target collapsed to equal in_flight.
     session = FakeSession(submissions=make_submissions(sub(1, subgroup="standard")))
 
-    plan = psc.plan_next_slices(make_cfg(submit_two_slices=True, last_split=4, max_splits=5), session)
+    plan = splits_accounting.plan(make_cfg(submit_two_slices=True, last_split=4, max_splits=5), session)
 
     assert len(plan) == 1
 
@@ -50,7 +50,7 @@ def test_plan_next_slices_tops_up_without_waiting_for_threshold():
     # pro -- top up by 1 immediately, and the new slice can take pro.
     session = FakeSession(submissions=make_submissions(sub(1, subgroup="standard")))
 
-    plan = psc.plan_next_slices(make_cfg(role="production", submit_two_slices=True), session)
+    plan = splits_accounting.plan(make_cfg(role="production", submit_two_slices=True), session)
 
     assert plan == [True]
 
@@ -60,7 +60,7 @@ def test_plan_next_slices_withholds_pro_when_already_held_in_flight():
     # new slice must go standard (only 1 pro submission in flight at a time).
     session = FakeSession(submissions=make_submissions(sub(1, subgroup="pro")))
 
-    plan = psc.plan_next_slices(make_cfg(role="production", submit_two_slices=True), session)
+    plan = splits_accounting.plan(make_cfg(role="production", submit_two_slices=True), session)
 
     assert plan == [False]
 
@@ -70,6 +70,6 @@ def test_plan_next_slices_submits_after_a_failed_submission_with_no_signal():
     # recorded) must free its slot, not block further submission forever.
     session = FakeSession(submissions=[{"submission_id": 1, "status": "Failed", "subgroup": "pro"}])
 
-    plan = psc.plan_next_slices(make_cfg(role="production"), session)
+    plan = splits_accounting.plan(make_cfg(role="production"), session)
 
     assert plan == [True]

@@ -3,7 +3,7 @@ docs/adr/0005 and the POMS-unreliability incident of 2026-09-17."""
 
 import logging
 
-import poms_auto_submit as psc
+import splits_accounting
 from condor_progress import Progress
 from helpers import make_cfg
 
@@ -30,7 +30,7 @@ def plan(submissions, progress_by_id, **cfg_overrides):
     def lookup(experiment, jobsub_job_id):
         return progress_by_id[jobsub_job_id]
 
-    return psc.plan_next_slices(make_cfg(**cfg_overrides), FakeSession(submissions), get_condor_progress=lookup)
+    return splits_accounting.plan(make_cfg(**cfg_overrides), FakeSession(submissions), get_condor_progress=lookup)
 
 
 def one(status, progress, **cfg_overrides):
@@ -75,14 +75,14 @@ def test_an_active_status_without_a_job_id_holds_the_slot():
     # A launch POMS has not confirmed yet: freeing it could launch the slice twice.
     for status in ("New", "Idle", "Running", "Held"):
         session = FakeSession([entry(1, status, jobsub_job_id=None)])
-        assert psc.plan_next_slices(make_cfg(), session, get_condor_progress=lambda e, j: None) == [], status
+        assert splits_accounting.plan(make_cfg(), session, get_condor_progress=lambda e, j: None) == [], status
 
 
 def test_missing_jobsub_job_id_is_no_data_not_an_error():
     calls = []
     session = FakeSession([entry(1, "New", jobsub_job_id=None), entry(2, "Failed", jobsub_job_id=None)])
 
-    result = psc.plan_next_slices(
+    result = splits_accounting.plan(
         make_cfg(submit_two_slices=True), session, get_condor_progress=lambda e, j: calls.append(j),
     )
 

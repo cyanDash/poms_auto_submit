@@ -11,6 +11,7 @@ import subprocess
 
 import output_definitions
 import sam_client
+import splits_accounting
 import state
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -67,36 +68,6 @@ def run_recovery_script(input_dataset, campaign_name, prestage_log, output_names
     dataset_name = None if outcome_line == NO_RECOVERY_NEEDED_MARKER else outcome_line
     return ratio, threshold, dataset_name
 
-NFILES_SPLIT = re.compile(r"nfiles\(\s*(\d+)")
-
-
-def _set_max_splits(cfg, session, dataset):
-    """Once the stage reads the Recovery Dataset, max_splits is the number of
-    slices that dataset needs: ceil(its files / N) for the stage's nfiles(N)
-    split. Kept in the State File, where it wins over the ini. Left alone when
-    the split type is not nfiles(N) or the files cannot be counted."""
-    split_type = session.get_stage_params().get("cs_split_type") or ""
-    match = NFILES_SPLIT.search(split_type)
-    if not match or int(match.group(1)) <= 0:
-        logging.info("recovery: split type %r is not nfiles(N) -- max_splits stays %d", split_type, cfg["max_splits"])
-        return
-    try:
-        files = sam_client.get_sam_client(cfg["experiment"]).countFiles(defname=dataset)
-    except Exception as e:
-        logging.exception(
-            "recovery: could not count the files of %s -- max_splits stays %d", dataset, cfg["max_splits"],
-            extra={"failure": "sam_error", "detail": f"counting {dataset}: {type(e).__name__}: {e}"[:120]},
-        )
-        return
-    if files <= 0:
-        return
-    cfg["max_splits"] = -(-files // int(match.group(1)))
-    state.write(cfg, "max_splits", cfg["max_splits"])
-    logging.info(
-        "recovery: %s has %d file(s), split %s -- max_splits is now %d", dataset, files, split_type, cfg["max_splits"],
-    )
-
-
 MEMORY_KEY = "-Osubmit.memory="
 MEMORY_FACTOR = 1.5
 MEMORY_SECTION = "recovery_memory"
@@ -138,8 +109,6 @@ def evaluate_and_run_recovery(cfg, session):
     'output_definitions_failed' | 'recovery_script_failed' |
     'no_recovery_needed' | 'recovery_memory_failed' | 'recovery_switch_failed' |
     'recovery_plan_failed' | 'recovery_submitted' | 'recovery_submit_failed'."""
-    from poms_auto_submit import EXHAUSTED, SUBMITTED, persist_last_split, plan_next_slices, submit_plan
-
     stage = session.get_stage_params()
     input_dataset = stage["dataset"]
     prestage_log = os.path.join(cfg["cache_dir"], f"recovery_{session.campaign_stage_id}_prestage.log")
@@ -193,12 +162,10 @@ def evaluate_and_run_recovery(cfg, session):
         )
         return "recovery_switch_failed"
     _mark_handled(cfg)
-    persist_last_split(cfg, 0)
-    cfg["last_split"] = 0
-    _set_max_splits(cfg, session, recovery_dataset)
+    splits_accounting.restart_for(cfg, session, recovery_dataset)
 
     try:
-        plan = plan_next_slices(cfg, session)
+        plan = splits_accounting.plan(cfg, session)
     except RuntimeError:
         # The stage is already on the Recovery Dataset and recovery is
         # handled, so the ordinary next run submits the recovery slices.
@@ -208,10 +175,10 @@ def evaluate_and_run_recovery(cfg, session):
         )
         return "recovery_plan_failed"
 
-    result = submit_plan(cfg, session, plan)
-    if result != SUBMITTED:
-        # A failed launch is already logged by submit_plan().
-        if result == EXHAUSTED:
+    result = splits_accounting.submit(cfg, session, plan)
+    if result != splits_accounting.SUBMITTED:
+        # A failed launch is already logged by splits_accounting.submit().
+        if result == splits_accounting.EXHAUSTED:
             logging.error(
                 "recovery: submit_next_slice() returned None immediately after resetting cs_last_split",
                 extra={"failure": "recovery_failed", "detail": "nothing launched after the dataset reset"},

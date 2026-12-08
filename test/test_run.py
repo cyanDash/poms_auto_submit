@@ -4,6 +4,7 @@ import sys
 import types
 
 import poms_auto_submit as psc
+import splits_accounting
 import state
 from helpers import alert_events, failure_modes, make_cfg
 
@@ -516,16 +517,16 @@ def plan_cfg(tmp_path, last_split=0):
 
 
 def test_submit_plan_reports_whether_it_submitted_ran_out_of_splits_or_hit_a_failed_launch(tmp_path):
-    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession(["1"]), [True]) == psc.SUBMITTED
-    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession([None]), [True]) == psc.EXHAUSTED
-    assert psc.submit_plan(plan_cfg(tmp_path), ScriptedSession([LaunchFailed("77")]), [True]) == psc.LAUNCH_FAILED
+    assert splits_accounting.submit(plan_cfg(tmp_path), ScriptedSession(["1"]), [True]) == splits_accounting.SUBMITTED
+    assert splits_accounting.submit(plan_cfg(tmp_path), ScriptedSession([None]), [True]) == splits_accounting.EXHAUSTED
+    assert splits_accounting.submit(plan_cfg(tmp_path), ScriptedSession([LaunchFailed("77")]), [True]) == splits_accounting.LAUNCH_FAILED
 
 
 def test_a_failed_launch_is_not_counted_stops_the_plan_and_logs_a_launch_failure(tmp_path, caplog):
     cfg = plan_cfg(tmp_path)
     session = ScriptedSession(["1", LaunchFailed("submission 77 is LaunchFailed"), "3"])
 
-    assert psc.submit_plan(cfg, session, [True, False, False]) == psc.LAUNCH_FAILED
+    assert splits_accounting.submit(cfg, session, [True, False, False]) == splits_accounting.LAUNCH_FAILED
 
     assert cfg["last_split"] == 1
     assert state.read(cfg, "last_split") == 1

@@ -19,6 +19,7 @@ import cleanup
 import output_definitions
 import recovery
 import sam_client
+import splits_accounting
 import stage_wrap_up
 import state
 import stragglers
@@ -66,14 +67,10 @@ def load_config(path):
     # file holds a value the ini's is ignored.
     cfg["switch"] = state.read(cfg, "switch", parser.getboolean("decision", "switch", fallback=True))
     cfg["last_split"] = state.read(cfg, "last_split", parser.getint("decision", "last_split", fallback=0))
-    # Recovery sets it from the Recovery Dataset's size; see recovery._set_max_splits().
+    # Recovery sets it from the Recovery Dataset's size; see splits_accounting.restart_for().
     cfg["max_splits"] = state.read(cfg, "max_splits", cfg["max_splits"])
     cfg["alert"] = alert.Alerter(parser, cfg)
     return cfg
-
-
-def persist_last_split(cfg, last_split):
-    state.write(cfg, "last_split", last_split)
 
 
 def persist_switch(cfg, value):
@@ -89,16 +86,6 @@ def acquire_lock(lock_path):
     lock_fh.write(str(os.getpid()))
     lock_fh.flush()
     return lock_fh
-
-
-def plan_next_slices(cfg, session, get_condor_progress=None):
-    """Decide how many new slices to submit this run and which subgroup each
-    gets. Returns a list with one entry per slice (True = pro, False =
-    standard), possibly empty. Builds its own CampaignSnapshot; recovery.py
-    uses it for the slices after a Recovery Dataset switch."""
-    snapshot = CampaignSnapshot.take(cfg, session, get_condor_progress)
-    plan = snapshot.slices_to_plan()
-    return plan
 
 
 def _manage_stragglers(cfg, snapshot, dry_run, session=None):
@@ -169,36 +156,6 @@ def log_pointers(cfg):
             logging.info("%s", line)
 
 
-SUBMITTED, EXHAUSTED, LAUNCH_FAILED = "submitted", "exhausted", "launch_failed"
-
-
-def submit_plan(cfg, session, plan):
-    """Submit each planned slice in order, persisting last_split after each
-    one that counts. Shared with recovery.py; see docs/adr/0012. Returns
-    SUBMITTED; EXHAUSTED if POMS reported the campaign stage exhausted partway
-    through; or LAUNCH_FAILED if POMS failed a launch (not counted, so the next
-    run retries it, and the rest of the plan is not tried)."""
-    for use_pro in plan:
-        session.set_subgroup(use_pro)
-        try:
-            submission_id = session.submit_next_slice()
-        except LaunchFailed as e:
-            logging.error(
-                "%s -- not counted; stopping further slice submissions this run", e,
-                extra={"failure": "launch_failed"},
-            )
-            return LAUNCH_FAILED
-        if submission_id is None:
-            logging.info(
-                "submit_next_slice returned no submission (campaign stage exhausted) "
-                "-- stopping further slice submissions this run"
-            )
-            return EXHAUSTED
-        cfg["last_split"] += 1
-        persist_last_split(cfg, cfg["last_split"])
-    return SUBMITTED
-
-
 def _milestone_seen(cfg, key):
     """Whether the milestone `key` was already mailed; records it when not (State
     File section `milestones`)."""
@@ -237,19 +194,18 @@ def run(cfg, dry_run):
         return
 
     # A launch changes what is in flight, so recovery looks at a fresh snapshot.
-    result = submit_plan(cfg, session, plan)
-    if result == EXHAUSTED:
+    result = splits_accounting.submit(cfg, session, plan)
+    if result == splits_accounting.EXHAUSTED:
         message = f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"
         # After recovery the stage reads the Recovery Dataset: running out there is expected, not news.
         stale = cfg["do_recovery"] and recovery.is_handled(cfg)
         logging.info(message, extra=None if stale or _milestone_seen(cfg, "no_more_splits") else {"alert": message})
         # POMS's answer is final: from now on the stage has no splits left (ADR-0040).
-        cfg["max_splits"] = cfg["last_split"]
-        state.write(cfg, "max_splits", cfg["max_splits"])
+        splits_accounting.mark_exhausted(cfg)
         # Infer before recovery can switch the stage to the Recovery Dataset.
         infer_output_definitions(cfg, session, dry_run)
         stage_wrap_up.advance(cfg, session, CampaignSnapshot.take(cfg, session), dry_run=dry_run)
-    elif result == SUBMITTED and no_splits_left(cfg):
+    elif result == splits_accounting.SUBMITTED and no_splits_left(cfg):
         logging.info(
             "max_splits reached: %d of %d slices submitted", cfg["last_split"], cfg["max_splits"],
             extra={"alert": f"max_splits reached: {cfg['last_split']} of {cfg['max_splits']} slices submitted"},

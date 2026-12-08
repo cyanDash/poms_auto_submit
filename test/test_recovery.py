@@ -1,6 +1,5 @@
 import subprocess
 import sys
-import types
 
 import pytest
 
@@ -116,14 +115,6 @@ RECORDED = [{"name": "ds_reco1", "depth": 1}, {"name": "ds_caf", "depth": 1}, {"
 def record_outputs(tmp_path, entries=RECORDED):
     import state
     state.write({"state_file": str(tmp_path / "state.json")}, "output_definitions", entries)
-
-
-@pytest.fixture(autouse=True)
-def stub_poms_client(monkeypatch):
-    # poms_auto_submit imports poms_client_bootstrap/poms_session at module
-    # load; recovery.py's lazy `from poms_auto_submit import ...` needs the
-    # module importable without real CVMFS/poms_client present.
-    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
 
 
 def test_recovery_script_failure_does_not_persist_handled(tmp_path, monkeypatch):

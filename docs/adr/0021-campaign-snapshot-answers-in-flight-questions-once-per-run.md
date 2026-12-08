@@ -44,3 +44,10 @@ Wrap-up (`scripts/jobs/stage_wrap_up.py`), which asks the snapshot only
 `has_submissions()` and `any_still_running()`. See
 `docs/adr/0040-stage-wrap-up-owns-the-order-the-gates-and-the-switch.md`.
 The import cycle named under "Deferred" is still open.
+
+## Update (2026-12-07): the import cycle is closed
+
+Slice planning, submission and the split counter moved to
+`scripts/jobs/splits_accounting.py`; recovery imports it instead of the cron
+script. See `docs/adr/0042-one-writer-for-the-split-counter.md`. The
+dedicated `condor_q` seam is still deferred.
