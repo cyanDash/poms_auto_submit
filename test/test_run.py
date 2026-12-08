@@ -865,3 +865,40 @@ def test_the_stalled_jobs_mail_reads_completion_against_the_full_input_not_the_s
 
     # The stage's dataset is one slice; the template gives the full input (docs/adr/0100).
     assert seen == [("test_dataset", "sam")]
+
+
+# --- after recovery the stage keeps the Recovery Dataset (docs/adr/0100) ---
+
+def run_after_recovery(monkeypatch, tmp_path, handled):
+    session = RecordingSession()
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: session)
+    patch_snapshot(monkeypatch, plan=[True])
+    cfg = make_cfg(cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=1, max_splits=5,
+                   do_recovery=True, input_dataset_template="mc_x_slice{n}_files10000")
+    state.write(cfg, "recovery_handled", handled)
+    psc.run(cfg, dry_run=False)
+    return [c for c in session.calls if c[0] == "set_input_dataset"]
+
+
+def test_once_recovery_is_handled_the_slice_template_is_not_applied(monkeypatch, tmp_path):
+    assert run_after_recovery(monkeypatch, tmp_path, handled=True) == []
+
+
+def test_before_recovery_the_slice_template_is_applied(monkeypatch, tmp_path):
+    assert run_after_recovery(monkeypatch, tmp_path, handled=False) == [("set_input_dataset", "mc_x_slice1_files10000")]
+
+
+def test_a_dry_run_after_recovery_names_the_recovery_dataset_not_a_slice(monkeypatch, tmp_path, caplog):
+    monkeypatch.setitem(sys.modules, "poms_client", types.SimpleNamespace())
+    monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: RecordingSession())
+    patch_snapshot(monkeypatch, plan=[True])
+    cfg = make_cfg(cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"), last_split=0, max_splits=1,
+                   do_recovery=True, input_dataset_template="mc_x_slice{n}_files10000")
+    state.write(cfg, "recovery_handled", True)
+    caplog.set_level("INFO")
+
+    psc.run(cfg, dry_run=True)
+
+    assert "Recovery Dataset" in caplog.text
+    assert "mc_x_slice0" not in caplog.text

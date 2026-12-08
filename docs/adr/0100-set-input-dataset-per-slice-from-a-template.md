@@ -56,3 +56,17 @@ full_input_dataset`; the stage's dataset when the template has no
 the stalled-jobs mail (ADR-0039). Main's ADR-0042 to 0044 (the last split
 from POMS) are not merged: with the split types cleared, POMS's split count
 means nothing here.
+
+## Update (2026-12-07): after recovery
+
+Once Stage Wrap-up could start recovery at `max_splits`, recovery became
+reachable here, and a run after it moved the stage off the Recovery Dataset
+onto `<template>_slice1` and launched an original slice again: recovery
+resets `last_split` to 0, and with no split type `max_splits` was left at
+the original count. Now:
+
+- once recovery is handled, `run()` does not apply the slice template, so
+  the stage keeps the Recovery Dataset (a dry run says so);
+- with no split type, recovery sets `max_splits` to 1, since POMS launches
+  the whole Recovery Dataset in one Submission. A failed recovery launch is
+  retried by the next run against the same dataset.

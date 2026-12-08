@@ -268,7 +268,10 @@ def run(cfg, dry_run):
 
     if dry_run:
         subgroup_plan = ["pro" if use_pro else "standard" for use_pro in plan]
-        datasets = [slice_dataset(cfg, cfg["last_split"] + i) for i in range(len(plan))]
+        datasets = (
+            ["the stage's Recovery Dataset"] if recovery.is_handled(cfg)
+            else [slice_dataset(cfg, cfg["last_split"] + i) for i in range(len(plan))]
+        )
         logging.info(
             "dry-run: would submit %d slice(s) with subgroup plan=%s against dataset(s)=%s",
             len(plan), subgroup_plan, datasets,
@@ -276,7 +279,9 @@ def run(cfg, dry_run):
         return
 
     # A launch changes what is in flight, so recovery looks at a fresh snapshot.
-    result = submit_plan(cfg, session, plan)
+    # Once recovery is handled the stage reads the Recovery Dataset; the slice
+    # template must not replace it (docs/adr/0100).
+    result = submit_plan(cfg, session, plan, set_input_dataset=not recovery.is_handled(cfg))
     if result == EXHAUSTED:
         message = f"POMS has no more splits: {cfg['last_split']} of {cfg['max_splits']} slices submitted"
         # After recovery the stage reads the Recovery Dataset: running out there is expected, not news.

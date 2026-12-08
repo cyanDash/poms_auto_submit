@@ -76,6 +76,13 @@ def _set_max_splits(cfg, session, dataset):
     split. Kept in the State File, where it wins over the ini. Left alone when
     the split type is not nfiles(N) or the files cannot be counted."""
     split_type = session.get_stage_params().get("cs_split_type") or ""
+    if not split_type.strip():
+        # A per-slice stage has no split type, so POMS launches the whole
+        # Recovery Dataset in one Submission (docs/adr/0100).
+        cfg["max_splits"] = 1
+        state.write(cfg, "max_splits", 1)
+        logging.info("recovery: no split type -- the recovery dataset is one slice, max_splits is now 1")
+        return
     match = NFILES_SPLIT.search(split_type)
     if not match or int(match.group(1)) <= 0:
         logging.info("recovery: split type %r is not nfiles(N) -- max_splits stays %d", split_type, cfg["max_splits"])

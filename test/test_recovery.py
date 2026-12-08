@@ -584,3 +584,15 @@ def test_run_recovery_script_gets_the_threshold_from_python(monkeypatch):
     monkeypatch.setattr(recovery.subprocess, "run", run)
     run_recovery_script("input_ds", "campaign", "/tmp/prestage.log", ["out_a"])
     assert envs == [str(recovery.RATIO_THRESHOLD)]
+
+
+# --- per-slice stages have no split type (docs/adr/0100) ---
+
+def test_with_no_split_type_the_recovery_dataset_is_one_slice(tmp_path, monkeypatch):
+    sam = CountingSam(files=12345)
+
+    cfg = _recover_with(tmp_path, monkeypatch, "", sam)
+
+    assert cfg["max_splits"] == 1
+    assert state.read(cfg, "max_splits") == 1
+    assert sam.asked == []
