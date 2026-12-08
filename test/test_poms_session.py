@@ -854,3 +854,72 @@ def test_set_last_split_raises_on_failure(monkeypatch):
 
     with pytest.raises(RuntimeError):
         make_session().set_last_split(4)
+
+
+# --- a launch_jobs call cut off by the proxy (502) ---
+
+# Real body (2026-12-07, campaign_stage_id=27304): the proxy gives up after 5
+# minutes; POMS goes on launching and lists the Submission when it is done.
+REAL_PROXY_ERROR_BODY = (
+    "<html><head><title>502 Proxy Error</title></head><body><h1>Proxy Error</h1>"
+    "<p>Reason: <strong>Error reading from remote server</strong></p></body></html>"
+)
+LAUNCHED_AT = datetime(2026, 12, 7, 20, 39, 12)
+
+
+def listing(*submissions):
+    return lambda experiment, role, campaign_name, stage_name: (True, {"data": {"submissions": list(submissions)}})
+
+
+def proxied_session(monkeypatch, listings, details=None, cache=None):
+    fake_raw_poms_call(monkeypatch, (REAL_PROXY_ERROR_BODY, 502))
+    answers = iter(listings)
+    session = make_session(
+        campaign_stage_submissions=lambda *a: next(answers)(*a),
+        submission_details=details or (lambda experiment, role, submission_id: details_with_status(1000, 2000)),
+    )
+    monkeypatch.setattr(session, "_now", lambda: LAUNCHED_AT)
+    session._cache = cache or {}
+    return session
+
+
+def test_after_a_proxy_error_the_new_submission_is_followed_to_launch_failed(monkeypatch):
+    old = {"submission_id": 3190953, "created": "2026-12-07T20:10:42", "status": "LaunchFailed"}
+    new = {"submission_id": 3190966, "created": "2026-12-07T20:39:12", "status": "LaunchFailed"}
+    session = proxied_session(monkeypatch, [listing(old), listing(old, new)], cache={"3190953": {}})
+
+    with pytest.raises(poms_session.LaunchFailed, match="3190966"):
+        session.submit_next_slice()
+
+
+def test_after_a_proxy_error_a_new_submission_with_a_job_id_is_returned(monkeypatch):
+    new = {"submission_id": 3190966, "created": "2026-12-07T20:39:13", "status": "Idle"}
+    session = proxied_session(
+        monkeypatch, [listing(new)],
+        details=lambda experiment, role, submission_id: details_with_status(1000, 4000, jobsub_job_id="1@jobsub02.fnal.gov"),
+    )
+
+    assert session.submit_next_slice() == "3190966"
+
+
+def test_a_submission_from_before_the_launch_is_not_taken_for_the_new_one(monkeypatch):
+    # Not in the cache (a Test Launch run never reads the window), but older than the launch.
+    clock = iter(range(0, 100000, 100))
+    monkeypatch.setattr(poms_session.time, "monotonic", lambda: next(clock))
+    old = {"submission_id": 3190953, "created": "2026-12-07T20:10:42", "status": "LaunchFailed"}
+    session = proxied_session(monkeypatch, [listing(old)] * 10)
+
+    with pytest.raises(RuntimeError, match="no new submission"):
+        session.submit_next_slice()
+
+
+def test_no_new_submission_within_300_seconds_is_an_unconfirmed_launch(monkeypatch, caplog):
+    clock = iter(range(0, 100000, 100))
+    monkeypatch.setattr(poms_session.time, "monotonic", lambda: next(clock))
+    session = proxied_session(monkeypatch, [listing()] * 10)
+
+    with pytest.raises(RuntimeError, match="502"):
+        session.submit_next_slice()
+
+    assert [r.failure for r in caplog.records if hasattr(r, "failure")] == ["unconfirmed_launch"]
+    assert poms_session.NEW_SUBMISSION_MAX_WAIT_SECONDS == 300

@@ -33,6 +33,14 @@ JOBSUB_ID_POLL_SECONDS = 5
 # launched, and the log record carries an alert event (alert.py), so the
 # operator is mailed.
 JOBSUB_ID_MAX_WAIT_SECONDS = 300
+# The proxy in front of POMS gives up on a slow launch_jobs call (HTTP 502)
+# while POMS goes on launching; the Submission is listed only when POMS is done
+# (docs/adr/0044). It is looked for this long, every this often; a Submission
+# created this long before the call still counts as the new one.
+PROXY_ERROR_STATUS = 502
+NEW_SUBMISSION_MAX_WAIT_SECONDS = 300
+NEW_SUBMISSION_POLL_SECONDS = 30
+NEW_SUBMISSION_CLOCK_SLACK = timedelta(seconds=60)
 
 # See CONTEXT.md's Status entry for why Held/New/Idle count as in-flight.
 ACTIVE_SUBMISSION_STATUSES = {"New", "Idle", "Running", "Held"}
@@ -327,6 +335,7 @@ class PomsSession:
         """
         # Bypasses pc.make_poms_call() (crashes on success via its wrappers,
         # mangles the error body on failure); see docs/poms_client_gotchas.md.
+        launched_at = self._now()
         data, status = raw_poms_call(
             self.pc, "launch_jobs",
             campaign_stage_id=self.campaign_stage_id,
@@ -334,12 +343,15 @@ class PomsSession:
             role=self.cfg["role"],
             test_launch=1 if self.cfg.get("test_launch") else None,
         )
-        if status != 303:
+        if status == PROXY_ERROR_STATUS:
+            submission_id = self._wait_for_new_submission(launched_at)
+        elif status != 303:
             if NO_MORE_SPLITS_MARKER in data:
                 logging.info("launch_jobs: no more splits in this campaign stage -- treating as complete")
                 return None
             raise RuntimeError(f"launch_jobs failed: HTTP status {status}\n{data}")
-        submission_id = parse_qs(urlparse(data).query).get("submission_id", [None])[0]
+        else:
+            submission_id = parse_qs(urlparse(data).query).get("submission_id", [None])[0]
         logging.info("submitted new slice: submission_id=%s", submission_id)
         logging.info("Getting job id...")
         jobsub_job_id = None
@@ -379,6 +391,42 @@ class PomsSession:
     def _get_jobsub_job_id(self, submission_id):
         """Best-effort lookup of the grid job id for a just-submitted Submission."""
         return self._poll_submission(submission_id)[0]
+
+    @staticmethod
+    def _now():
+        # Naive Central time, as POMS's `created`.
+        return datetime.now()
+
+    def _wait_for_new_submission(self, launched_at):
+        """After a proxy error: the id of the Submission the launch made, once
+        POMS lists it. New means not in the State File's `submissions` cache
+        and created no earlier than the call. Raises RuntimeError when none
+        appears in NEW_SUBMISSION_MAX_WAIT_SECONDS."""
+        logging.warning(
+            "launch_jobs: HTTP %d from the POMS proxy -- POMS may still be launching; "
+            "waiting up to %ds for the new submission", PROXY_ERROR_STATUS, NEW_SUBMISSION_MAX_WAIT_SECONDS,
+        )
+        cutoff = launched_at - NEW_SUBMISSION_CLOCK_SLACK
+        deadline = time.monotonic() + NEW_SUBMISSION_MAX_WAIT_SECONDS
+        while time.monotonic() <= deadline:
+            time.sleep(NEW_SUBMISSION_POLL_SECONDS)
+            ok, resp = self.pc.campaign_stage_submissions(
+                self.cfg["experiment"], self.cfg["role"], self.cfg["campaign_name"], self.cfg["campaign_stage_name"],
+            )
+            for s in (resp.get("data", {}).get("submissions", []) if ok else []):
+                created = s.get("created")
+                if str(s.get("submission_id")) in self.cache or not created:
+                    continue
+                if datetime.fromisoformat(created) >= cutoff:
+                    return str(s["submission_id"])
+        logging.warning(
+            "launch_jobs: HTTP %d and no new submission after %ds", PROXY_ERROR_STATUS, NEW_SUBMISSION_MAX_WAIT_SECONDS,
+            extra={
+                "failure": "unconfirmed_launch",
+                "detail": f"proxy error, no new submission after {NEW_SUBMISSION_MAX_WAIT_SECONDS}s",
+            },
+        )
+        raise RuntimeError(f"launch_jobs: HTTP {PROXY_ERROR_STATUS} and no new submission listed")
 
     def _poll_submission(self, submission_id):
         """Best-effort (jobsub_job_id, Status name) of a just-submitted
