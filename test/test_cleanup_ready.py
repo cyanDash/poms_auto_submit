@@ -99,8 +99,13 @@ def test_cleanup_ready_false_when_earlier_slice_still_live():
     assert _ready(ready_cfg(), subs, {"1@s": _cp("live", 50.0), "2@s": _cp("finished", 100.0)}) is False
 
 
-def test_cleanup_ready_false_when_active_status_has_no_data():
-    assert _ready(ready_cfg(), [_job_sub(1, "Held")], {"1@s": _cp("no_data")}) is False
+def test_cleanup_ready_false_when_active_status_has_no_job_id_yet():
+    assert _ready(ready_cfg(), [dict(_job_sub(1, "Held"), jobsub_job_id=None)], {}) is False
+
+
+def test_cleanup_ready_true_when_a_dag_gone_from_the_queue_is_still_held_in_poms():
+    # condor_q is the authority once there is a job id (ADR-0041).
+    assert _ready(ready_cfg(), [_job_sub(1, "Held")], {"1@s": _cp("no_data")}) is True
 
 
 def test_cleanup_ready_true_when_terminal_status_has_no_data():

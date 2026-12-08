@@ -7,15 +7,10 @@ import logging
 
 import condor_progress
 import recovery
-import state
 from poms_session import ACTIVE_SUBMISSION_STATUSES, PRO_SUBGROUP
 
 # Only role sbndpro's managed token can auth as; see docs/adr/0004.
 PRO_ELIGIBLE_ROLE = "production"
-
-# Consecutive runs a POMS-active Submission may sit in one Status with no
-# condor_q data before a manual-intervention WARNING is logged every run.
-STUCK_NO_DATA_RUNS_WARN = 5
 
 # Per-Submission gate for cleanup_ready(); see docs/adr/0016-cleanup-gates-on-last-slice-completion.md.
 CLEANUP_PCT_COMPLETE_THRESHOLD = 98
@@ -70,7 +65,8 @@ class CampaignSnapshot:
     def any_still_running(self, threshold=float("inf")):
         """Whether any Submission is still running, judged by condor_q on
         every one. A live DAG below `threshold`, a POMS-active Submission with
-        no data, or a condor_q error all count as running. The default
+        no job id yet, or a condor_q error all count as running; a DAG gone
+        from the queue does not, whatever POMS says. The default
         threshold makes a live DAG at any percent count."""
         return bool(self._in_flight(threshold))
 
@@ -109,41 +105,6 @@ class CampaignSnapshot:
             return False
         return True
 
-    def record_stuck(self):
-        """Count consecutive runs each POMS-active Submission has sat in the
-        same Status with no condor_q data; WARN from STUCK_NO_DATA_RUNS_WARN
-        on. Never frees the slot. Anything not stuck is dropped, which resets
-        it. Skipped when no splits are left or condor_q errored."""
-        cfg = self._cfg
-        if no_splits_left(cfg) or not cfg.get("state_file"):
-            return
-        entries, error = self._observe()
-        if error:
-            return
-        stuck = [
-            s for s, progress in entries
-            if progress.outcome == "no_data" and s.get("status") in ACTIVE_SUBMISSION_STATUSES
-        ]
-        try:
-            previous = state.read(cfg, "stuck_no_data", {})
-            previous = {sid: e for sid, e in previous.items() if isinstance(e, dict) and isinstance(e.get("count"), int)}
-        except AttributeError:
-            previous = {}
-
-        current = {}
-        for s in stuck:
-            submission_id = str(s.get("submission_id"))
-            prior = previous.get(submission_id)
-            count = prior["count"] + 1 if prior and prior["status"] == s.get("status") else 1
-            current[submission_id] = {"status": s.get("status"), "count": count}
-            if count >= STUCK_NO_DATA_RUNS_WARN:
-                logging.warning(
-                    "submission_id=%s has been %s with no condor_q data for %d consecutive runs "
-                    "-- manual intervention needed",
-                    submission_id, s.get("status"), count,
-                )
-        state.write(cfg, "stuck_no_data", current)
-
     def _observe(self):
         if self._observed is None:
             entries = []
@@ -168,8 +129,8 @@ class CampaignSnapshot:
 
     def _in_flight(self, threshold=None):
         """Submissions still holding a slot, decided from condor_q; POMS Status
-        is only the tiebreak when condor_q has no data. See
-        docs/adr/0005-in-flight-slot-based-decision.md."""
+        is only the tiebreak for a Submission with no job id yet. See
+        docs/adr/0005-in-flight-slot-based-decision.md and docs/adr/0041."""
         threshold = self._cfg["pct_complete_threshold"] if threshold is None else threshold
         entries, error = self._observe()
         if error:
@@ -182,6 +143,8 @@ def _holds_slot(s, progress, threshold):
         return progress.pct < threshold
     if progress.outcome == "finished":
         return False
+    if s.get("jobsub_job_id"):
+        return False  # no_data: the DAG has left the queue (ADR-0041)
     return s.get("status") in ACTIVE_SUBMISSION_STATUSES
 
 

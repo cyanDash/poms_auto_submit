@@ -182,8 +182,13 @@ def test_recovery_ready_false_when_earlier_slice_live_even_if_last_finished(tmp_
     assert _ready(tmp_path, progress, {"1@s": _cp("live", 50.0), "2@s": _cp("finished", 100.0)}) is False
 
 
-def test_recovery_ready_false_when_active_status_has_no_condor_data(tmp_path):
-    assert _ready(tmp_path, [_live_sub(1, "Held", "1@s")], {"1@s": _cp("no_data")}) is False
+def test_recovery_ready_false_when_active_status_has_no_job_id_yet(tmp_path):
+    assert _ready(tmp_path, [_live_sub(1, "Held", None)], {}) is False
+
+
+def test_recovery_ready_true_when_a_dag_gone_from_the_queue_is_still_held_in_poms(tmp_path):
+    # condor_q is the authority once there is a job id (ADR-0041).
+    assert _ready(tmp_path, [_live_sub(1, "Held", "1@s")], {"1@s": _cp("no_data")}) is True
 
 
 def test_recovery_ready_false_on_condor_q_error(tmp_path):

@@ -38,7 +38,6 @@ def test_reads_poms_once_and_condor_once_per_submission_across_every_question(tm
     snapshot.any_still_running()
     snapshot.recovery_ready()
     snapshot.slices_to_plan()
-    snapshot.record_stuck()
 
     assert session.reads == 1
     assert queried == ["1@s", "2@s"]
@@ -73,10 +72,3 @@ def test_entries_pair_each_submission_with_its_progress():
     assert [(s["submission_id"], p) for s, p in snapshot.entries()] == [(1, LIVE), (2, LIVE)]
 
 
-def test_record_stuck_does_nothing_when_no_splits_are_left(tmp_path):
-    cfg = make_cfg(last_split=5, max_splits=5, cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"))
-    snapshot = CampaignSnapshot(cfg, [entry(1, "Held")], lambda e, j: Progress("no_data"))
-
-    snapshot.record_stuck()
-
-    assert not list(tmp_path.glob("state*.json"))

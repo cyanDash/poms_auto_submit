@@ -34,9 +34,6 @@ class FakeSnapshot:
     def slices_to_plan(self):
         return list(self._plan)
 
-    def record_stuck(self):
-        pass
-
     def cleanup_ready(self):
         return self._cleanup() if callable(self._cleanup) else self._cleanup
 
