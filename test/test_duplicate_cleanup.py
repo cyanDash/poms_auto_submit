@@ -1179,7 +1179,7 @@ def test_restart_after_a_partial_apply_plans_afresh_and_finishes(tmp_path):
     assert sam.retired == {"caf_200.root"}
     sam.fail_on_retire = set()
 
-    # The README's restart: delete the `cleanup` section.
+    # docs/stages/cleanup.md's restart: delete the `cleanup` section.
     os.remove(cfg["state_file"])
     result = clean_definitions(cfg, [RECO1, CAF], sam)
 

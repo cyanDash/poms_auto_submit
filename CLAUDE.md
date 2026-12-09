@@ -4,6 +4,10 @@ as needed:
 
 - **README.md** — what it does, how to set up (`source setup.sh`), configure
   (`configs/config.ini`), and run (dry-run → real run → crontab).
+- **docs/stages/** — one page per stage (submission, recovery, cleanup,
+  SBN migration): the operator's workflow, with a diagram, and a
+  troubleshooting table including State File hand edits. Update the page
+  when a change alters a stage's gates, log lines, mails or manual steps.
 - **docs/adr/** — why past decisions were made (e.g. dropping the
   campaign-wide concurrency cap, defaulting new slices to the `pro`
   subgroup, running as `sbndpro` with managed tokens instead of `kinit`).
