@@ -205,7 +205,7 @@ def run_with_cleanup_gate(monkeypatch, tmp_path, ready, dry_run):
     monkeypatch.setattr(psc, "PomsSession", lambda pc, cfg: SESSION)
     patch_snapshot(monkeypatch, plan=[], cleanup=ready)
     monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
-    monkeypatch.setattr(psc, "infer_output_definitions", lambda *a, **k: None)
+    monkeypatch.setattr(psc.output_definitions, "record_if_due", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(
         psc.cleanup, "run_cleanup",
@@ -472,24 +472,6 @@ def test_a_failed_progress_fetch_is_a_poms_unavailable_failure(monkeypatch, tmp_
     assert failure_modes(caplog) == ["poms_unavailable"]
 
 
-@pytest.mark.parametrize("error, mode", [
-    (psc.output_definitions.OutputDefinitionsError("no postscript"), "output_definitions"),
-    (type("Error", (Exception,), {"__module__": "samweb_client.exceptions"})("down"), "sam_error"),
-    (KeyError("x"), "crash"),
-])
-def test_an_inference_failure_is_logged_with_its_mode(monkeypatch, tmp_path, caplog, error, mode):
-    def fail(cfg, session, sam, dry_run=False):
-        raise error
-
-    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", fail)
-    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
-    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
-
-    psc.infer_output_definitions(make_cfg(do_recovery=True), object(), dry_run=False)
-
-    assert failure_modes(caplog) == [mode]
-
-
 def test_a_failed_straggler_check_is_a_straggler_failure(monkeypatch, caplog):
     def fail(cfg, snapshot, **kwargs):
         raise OSError("disk")
@@ -602,7 +584,7 @@ def run_with_early_gate(monkeypatch, tmp_path, output_expected, last_split=1, dr
     patch_snapshot(monkeypatch, plan=[], output_expected=output_expected)
     monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
     infers, prefetches = [], []
-    monkeypatch.setattr(psc, "infer_output_definitions", lambda cfg, session, dry_run, early=False: infers.append(early))
+    monkeypatch.setattr(psc.output_definitions, "record_if_due", lambda cfg, session, dry_run, early=False: infers.append(early))
     monkeypatch.setattr(psc.cleanup, "prefetch", lambda cfg, sam=None, dry_run=False: prefetches.append(dry_run))
     cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),
                    max_splits=5, last_split=last_split)
@@ -635,46 +617,6 @@ def test_run_prefetches_the_cleanup_metadata_every_run(monkeypatch, tmp_path, dr
     assert prefetches == [dry_run]
 
 
-def test_an_early_inference_that_fails_is_silent(monkeypatch, tmp_path, caplog):
-    def fail(cfg, session, sam, dry_run=False):
-        logging.info("step: looking for outputs")
-        raise psc.output_definitions.OutputDefinitionsError("no output definition found")
-
-    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", fail)
-    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
-    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
-    caplog.set_level(logging.INFO)
-
-    psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=False, early=True)
-
-    assert caplog.records == []
-    assert logging.root.manager.disable == 0
-
-
-def test_an_early_inference_that_succeeds_logs_one_line(monkeypatch, tmp_path, caplog):
-    recorded = []
-
-    def infer(cfg, session, sam, dry_run=False):
-        logging.info("step: looking for outputs")
-        recorded.append({"name": "x_reco1_sbnd", "depth": 1})
-
-    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", infer)
-    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
-    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: list(recorded))
-    caplog.set_level(logging.INFO)
-
-    psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=False, early=True)
-
-    assert [r.getMessage() for r in caplog.records] == ["output definitions: recorded early, 1 definition(s)"]
-
-
-def test_an_early_inference_does_nothing_on_a_dry_run(monkeypatch):
-    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
-    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", lambda *a, **k: pytest.fail("inferred"))
-
-    psc.infer_output_definitions(make_cfg(do_cleanup=True), object(), dry_run=True, early=True)
-
-
 # --- entry points start from any directory ---
 
 @pytest.mark.parametrize("script", [
@@ -694,16 +636,6 @@ def test_an_entry_point_starts_from_another_directory(tmp_path, script):
 
     assert result.returncode == 0, result.stdout
 
-
-def test_migration_alone_is_enough_to_infer_the_output_definitions(monkeypatch):
-    called = []
-    monkeypatch.setattr(psc.output_definitions, "recorded_output_definitions", lambda cfg: None)
-    monkeypatch.setattr(psc.sam_client, "get_sam_client", lambda experiment: object())
-    monkeypatch.setattr(psc.output_definitions, "get_output_definitions", lambda *a, **k: called.append(1))
-
-    psc.infer_output_definitions(make_cfg(do_migration=True), object(), dry_run=False)
-
-    assert called == [1]
 
 # --- log lines and the pointers at the end of a run ---
 
@@ -760,7 +692,7 @@ def test_a_run_that_does_migration_points_at_the_migration_logs(monkeypatch, tmp
     monkeypatch.setattr(psc.CampaignSnapshot, "take", classmethod(
         lambda cls, cfg, session, get_condor_progress=None: FakeSnapshot([], True, False)))
     monkeypatch.setattr(psc.stragglers, "manage", lambda *a, **k: None)
-    monkeypatch.setattr(psc, "infer_output_definitions", lambda *a, **k: None)
+    monkeypatch.setattr(psc.output_definitions, "record_if_due", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(psc.stage_wrap_up.migration, "advance", lambda cfg, dry_run=False: calls.append(dry_run))
     cfg = make_cfg(config_path=str(config_path), cache_dir=str(tmp_path), state_file=str(tmp_path / "state.json"),

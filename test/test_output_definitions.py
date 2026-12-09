@@ -783,3 +783,91 @@ def test_output_completion_is_none_without_depth_one_definitions_or_input_files(
     assert output_definitions.output_completion(completion_cfg(tmp_path, []), "in_ds", sam) is None
     cfg = completion_cfg(tmp_path, [{"name": "x_reco1_sbnd", "depth": 1}])
     assert output_definitions.output_completion(cfg, "in_ds", sam) is None
+
+
+# --- record_if_due: when to infer (docs/adr/0033) ---
+
+@pytest.fixture
+def inference(monkeypatch):
+    """Patches the SAM client and the inference itself; `calls` counts tries."""
+    calls = []
+    monkeypatch.setattr(output_definitions.sam_client, "get_sam_client", lambda experiment: object())
+    monkeypatch.setattr(output_definitions, "recorded_output_definitions", lambda cfg: None)
+    monkeypatch.setattr(output_definitions, "get_output_definitions", lambda *a, **k: calls.append(k) or [])
+    return calls
+
+
+@pytest.mark.parametrize("flag", ["do_recovery", "do_cleanup", "do_migration"])
+def test_any_wrap_up_step_is_enough_to_infer(inference, flag):
+    output_definitions.record_if_due(make_cfg(**{flag: True}), object(), dry_run=False)
+
+    assert len(inference) == 1
+
+
+def test_nothing_is_inferred_when_no_wrap_up_step_is_on(inference):
+    output_definitions.record_if_due(make_cfg(), object(), dry_run=False)
+
+    assert inference == []
+
+
+def test_nothing_is_inferred_once_recorded(inference, monkeypatch):
+    monkeypatch.setattr(output_definitions, "recorded_output_definitions", lambda cfg: [{"name": "x", "depth": 1}])
+
+    output_definitions.record_if_due(make_cfg(do_cleanup=True), object(), dry_run=False)
+
+    assert inference == []
+
+
+def test_an_early_try_does_nothing_on_a_dry_run(inference):
+    output_definitions.record_if_due(make_cfg(do_cleanup=True), object(), dry_run=True, early=True)
+
+    assert inference == []
+
+
+@pytest.mark.parametrize("error, mode", [
+    (OutputDefinitionsError("none"), "output_definitions"),
+    (type("Error", (Exception,), {"__module__": "samweb_client.exceptions"})("down"), "sam_error"),
+    (KeyError("x"), "crash"),
+])
+def test_a_failed_try_is_logged_with_its_mode(monkeypatch, inference, caplog, error, mode):
+    def fail(*a, **k):
+        raise error
+
+    monkeypatch.setattr(output_definitions, "get_output_definitions", fail)
+
+    output_definitions.record_if_due(make_cfg(do_recovery=True), object(), dry_run=False)
+
+    assert [r.failure for r in caplog.records if hasattr(r, "failure")] == [mode]
+    assert "will retry next run" in caplog.text
+
+
+def test_an_early_try_that_fails_is_silent_and_mutes_nothing_else(monkeypatch, inference, caplog):
+    def fail(*a, **k):
+        output_definitions.LOG.info("step: looking for outputs")
+        raise OutputDefinitionsError("no output definition found")
+
+    monkeypatch.setattr(output_definitions, "get_output_definitions", fail)
+    caplog.set_level(logging.INFO)
+
+    output_definitions.record_if_due(make_cfg(do_cleanup=True), object(), dry_run=False, early=True)
+    logging.info("another module speaks")
+
+    assert [r.getMessage() for r in caplog.records] == ["another module speaks"]
+    assert logging.root.manager.disable == 0
+    assert output_definitions.LOG.level == logging.NOTSET
+
+
+def test_an_early_try_that_records_logs_one_line(monkeypatch, inference, caplog):
+    recorded_list = []
+
+    def infer(*a, **k):
+        output_definitions.LOG.info("step: looking for outputs")
+        recorded_list.append({"name": "x_reco1_sbnd", "depth": 1})
+
+    monkeypatch.setattr(output_definitions, "get_output_definitions", infer)
+    monkeypatch.setattr(output_definitions, "recorded_output_definitions", lambda cfg: list(recorded_list))
+    caplog.set_level(logging.INFO)
+
+    output_definitions.record_if_due(make_cfg(do_cleanup=True), object(), dry_run=False, early=True)
+
+    assert [r.getMessage() for r in caplog.records] == ["output definitions: recorded early, 1 definition(s)"]

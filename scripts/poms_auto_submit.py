@@ -105,41 +105,6 @@ def _manage_stragglers(cfg, snapshot, dry_run, session=None):
         )
 
 
-def infer_output_definitions(cfg, session, dry_run, early=False):
-    """Infers the Output Definitions once, for recovery and cleanup to read;
-    see docs/adr/0023. Does nothing unless do_recovery, do_cleanup or
-    do_migration is on or they are already recorded. A failure is logged and retried next run. An
-    `early` try (a real Submission is past half way, splits are left) is
-    silent unless it records them: the outputs may not be there yet, and the
-    try once no splits are left reports a failure."""
-    if not (cfg["do_recovery"] or cfg["do_cleanup"] or cfg.get("do_migration")):
-        return
-    if output_definitions.recorded_output_definitions(cfg):
-        return
-    if early and dry_run:
-        return
-    if early:
-        logging.disable(logging.CRITICAL)
-    try:
-        sam = sam_client.get_sam_client(cfg["experiment"])
-        output_definitions.get_output_definitions(cfg, session, sam, dry_run=dry_run)
-    except Exception as e:
-        # Any SAM, POMS or import failure: nothing was learned.
-        if not early:
-            logging.exception(
-                "output definitions: could not infer them -- will retry next run",
-                extra={"failure": output_definitions.failure_mode(e)},
-            )
-    finally:
-        if early:
-            logging.disable(logging.NOTSET)
-    if early and output_definitions.recorded_output_definitions(cfg):
-        logging.info(
-            "output definitions: recorded early, %d definition(s)",
-            len(output_definitions.recorded_output_definitions(cfg)),
-        )
-
-
 CLEANUP_POINTER, MIGRATION_POINTER = stage_wrap_up.CLEANUP_POINTER, stage_wrap_up.MIGRATION_POINTER
 
 
@@ -177,10 +142,10 @@ def run(cfg, dry_run):
         return
     plan = snapshot.slices_to_plan()
     if no_splits_left(cfg):
-        infer_output_definitions(cfg, session, dry_run)
+        output_definitions.record_if_due(cfg, session, dry_run)
         _manage_stragglers(cfg, snapshot, dry_run, session)
     elif snapshot.output_expected():
-        infer_output_definitions(cfg, session, dry_run, early=True)
+        output_definitions.record_if_due(cfg, session, dry_run, early=True)
     cleanup.prefetch(cfg, dry_run=dry_run)
     if not plan:
         stage_wrap_up.advance(cfg, session, snapshot, dry_run=dry_run)
@@ -201,7 +166,7 @@ def run(cfg, dry_run):
         # POMS's answer is final: from now on the stage has no splits left (ADR-0040).
         splits_accounting.mark_exhausted(cfg)
         # Infer before recovery can switch the stage to the Recovery Dataset.
-        infer_output_definitions(cfg, session, dry_run)
+        output_definitions.record_if_due(cfg, session, dry_run)
         stage_wrap_up.advance(cfg, session, CampaignSnapshot.take(cfg, session), dry_run=dry_run)
     elif result == splits_accounting.SUBMITTED and no_splits_left(cfg):
         logging.info(

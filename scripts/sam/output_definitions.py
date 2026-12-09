@@ -57,6 +57,10 @@ STEP_NAMES = (
 METADATA_FIELDS = (("production.name", "production_name"), ("sbnd_project.version", "version"))
 
 
+# This module's own logger, so an early try can go quiet without muting others.
+LOG = logging.getLogger("output_definitions")
+
+
 class OutputDefinitionsError(RuntimeError):
     """The output definitions could not be inferred; nothing was recorded."""
 
@@ -95,6 +99,38 @@ def output_completion(cfg, input_dataset, sam):
         sam.countFiles(dimensions=f"defname: {original} and isparentof: (defname: {name})") for name in names
     )
     return 100.0 * done / total
+
+
+def record_if_due(cfg, session, dry_run, early=False):
+    """Infers and records the Output Definitions once, for recovery, cleanup
+    and migration to read (docs/adr/0023, 0033). Does nothing unless one of
+    do_recovery, do_cleanup or do_migration is on, or when they are already
+    recorded. A failure is logged and retried next run. An `early` try (a real
+    Submission is past half way, splits are left) does nothing on a dry run
+    and is silent unless it records them: the outputs may not be there yet.
+    The try once no splits are left reports a failure."""
+    if not (cfg["do_recovery"] or cfg["do_cleanup"] or cfg.get("do_migration")):
+        return
+    if recorded_output_definitions(cfg):
+        return
+    if early and dry_run:
+        return
+    previous = LOG.level
+    if early:
+        LOG.setLevel(logging.CRITICAL + 1)
+    try:
+        get_output_definitions(cfg, session, sam_client.get_sam_client(cfg["experiment"]), dry_run=dry_run)
+    except Exception as e:
+        # Any SAM, POMS or import failure: nothing was learned.
+        if not early:
+            LOG.exception(
+                "output definitions: could not infer them -- will retry next run",
+                extra={"failure": failure_mode(e)},
+            )
+    finally:
+        LOG.setLevel(previous)
+    if early and recorded_output_definitions(cfg):
+        LOG.info("output definitions: recorded early, %d definition(s)", len(recorded_output_definitions(cfg)))
 
 
 def get_output_definitions(cfg, session, sam, dry_run=False):
@@ -189,7 +225,7 @@ class _Steps:
             "summary": summary, "keeps": list(keeps), "drops": list(drops),
         }
         self.steps.append(step)
-        logging.info("%s", render_step(step))
+        LOG.info("%s", render_step(step))
         return step
 
 
@@ -324,7 +360,7 @@ def _trace(cfg, session, sam, outcome):
         scopes = [f"{identity}_{launch['version']}" for identity in identities]
         scope = " or ".join(scopes)
         names = [t for t in real if any(f"_{s}_" in f"_{t}_" for s in scopes)]
-        logging.warning(
+        LOG.warning(
             "output definitions: postscript %s not readable -- fallback to lineage names carrying %s",
             launch["postscript"], scope,
         )
@@ -346,7 +382,7 @@ def _trace(cfg, session, sam, outcome):
     ]
 
     if unexpected:
-        logging.error(
+        LOG.error(
             "output definitions: postscript and lineage disagree -- postscript patterns=%s lineage names=%s",
             patterns, names + unexpected,
         )
